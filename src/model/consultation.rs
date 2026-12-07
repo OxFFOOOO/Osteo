@@ -1,5 +1,6 @@
 use chrono::{Local, NaiveDateTime, Timelike};
 
+use super::clinical::ClinicalExam;
 use super::flags::FlagReview;
 use super::template::AppliedTemplate;
 
@@ -170,6 +171,8 @@ pub struct Consultation {
     pub template: Option<AppliedTemplate>,
     /// La revue des drapeaux psychosociaux (et rouges généraux).
     pub flags: FlagReview,
+    /// Les tests cliniques notés pendant la séance.
+    pub clinical: ClinicalExam,
 }
 
 impl Consultation {
@@ -193,6 +196,7 @@ impl Consultation {
             texts: Default::default(),
             template: None,
             flags: FlagReview::default(),
+            clinical: ClinicalExam::default(),
         }
     }
 
@@ -209,6 +213,7 @@ impl Consultation {
         self.reason.trim().is_empty()
             && self.texts.iter().all(|t| t.trim().is_empty())
             && self.flags.is_empty()
+            && self.clinical.is_empty()
     }
 
     pub fn is_closed(&self) -> bool {

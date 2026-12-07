@@ -182,6 +182,15 @@ pub fn examples() -> Vec<Example> {
             example.body.add_questionnaire(code);
         }
     }
+    // Les régions de tests cliniques cochées d'office.
+    for (example, regions) in list.iter_mut().zip([
+        &["lombaire", "sacro-iliaque", "neuro-mi"][..],
+        &["cervical", "neuro-ms"][..],
+    ]) {
+        for region in regions {
+            example.body.toggle_region(region);
+        }
+    }
     list
 }
 
@@ -215,5 +224,7 @@ mod tests {
         assert_eq!(all[1].body.flags.len(), 7);
         assert_eq!(lombalgie.questionnaires, ["startback", "eifel"]);
         assert_eq!(all[1].body.questionnaires, ["ndi"]);
+        assert_eq!(lombalgie.regions, ["lombaire", "sacro-iliaque", "neuro-mi"]);
+        assert_eq!(all[1].body.regions, ["cervical", "neuro-ms"]);
     }
 }

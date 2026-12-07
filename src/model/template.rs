@@ -114,6 +114,9 @@ pub struct TemplateBody {
     /// Les questionnaires à proposer (codes du catalogue), dans l'ordre
     /// choisi par le praticien. Absent des modèles plus anciens : liste vide.
     pub questionnaires: Vec<String>,
+    /// Les régions de tests cliniques cochées d'office (codes du catalogue
+    /// des tests). Absent des modèles plus anciens : liste vide.
+    pub regions: Vec<String>,
 }
 
 /// Pourquoi un mot-clé est refusé.
@@ -167,6 +170,20 @@ impl TemplateBody {
             return false;
         }
         self.questionnaires.push(code.to_string());
+        true
+    }
+
+    /// Coche ou décoche une région de tests cliniques ; un code inconnu
+    /// est refusé.
+    pub fn toggle_region(&mut self, code: &str) -> bool {
+        if crate::model::clinical::catalogue::region(code).is_none() {
+            return false;
+        }
+        if let Some(i) = self.regions.iter().position(|r| r == code) {
+            self.regions.remove(i);
+        } else {
+            self.regions.push(code.to_string());
+        }
         true
     }
 

@@ -42,6 +42,8 @@ pub enum TemplatesMessage {
     /// Ajouter / retirer un questionnaire à proposer (code du catalogue).
     AddQuestionnaire(Choice),
     RemoveQuestionnaire(&'static str),
+    /// Coche ou décoche une région de tests cliniques.
+    ToggleRegion(&'static str),
     ActiveToggled(bool),
     Revert,
     /// Traités par l'application, qui seule peut toucher la base.
@@ -202,6 +204,11 @@ impl TemplateForm {
                 self.draft.body.remove_questionnaire(code);
                 self.changed();
             }
+            TemplatesMessage::ToggleRegion(code) => {
+                if self.draft.body.toggle_region(code) {
+                    self.changed();
+                }
+            }
             TemplatesMessage::ActiveToggled(on) => {
                 self.draft.active = on;
                 self.changed();
@@ -327,6 +334,12 @@ fn list<'a>(
             count(t.body.keywords.len(), "mot-clé", "mots-clés"),
             count(t.body.flags.len(), "drapeau", "drapeaux")
         );
+        if !t.body.regions.is_empty() {
+            details.push_str(&format!(
+                " · {}",
+                count(t.body.regions.len(), "région de tests", "régions de tests")
+            ));
+        }
         if !t.body.questionnaires.is_empty() {
             details.push_str(&format!(
                 " · {}",
@@ -621,6 +634,34 @@ fn form_card<'a>(c: &'static Colors, form: &'a TemplateForm) -> Element<'a, Temp
             .padding([6, 10])
             .style(style::dropdown(c))
             .menu_style(style::dropdown_menu(c)),
+        ]
+        .spacing(10),
+    );
+
+    // Régions de tests cliniques cochées d'office.
+    let mut regions = Row::new().spacing(6);
+    for r in &crate::model::clinical::catalogue::REGIONS {
+        let on = t.body.regions.iter().any(|x| x == r.code);
+        regions = regions.push(
+            button(
+                text(r.label)
+                    .size(12)
+                    .font(if on { SEMIBOLD } else { iced::Font::DEFAULT }),
+            )
+            .padding([4, 10])
+            .style(style::choice(c, on))
+            .on_press(TemplatesMessage::ToggleRegion(r.code)),
+        );
+    }
+    card = card.push(
+        column![
+            section(
+                c,
+                "Tests cliniques",
+                "Facultatif. Quand ce modèle est appliqué, ces régions sont cochées dans la carte \
+                 « Tests cliniques » de la consultation.",
+            ),
+            regions.wrap().vertical_spacing(6),
         ]
         .spacing(10),
     );

@@ -33,6 +33,8 @@ pub mod settings_view;
 pub mod sidebar;
 pub mod style;
 pub mod templates_view;
+pub mod test_sheet;
+pub mod tests_card;
 pub mod toast;
 
 use std::sync::LazyLock;

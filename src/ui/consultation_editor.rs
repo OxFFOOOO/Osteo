@@ -18,6 +18,10 @@ use iced::{Alignment, Element, Length};
 
 use super::layout::{self, FieldsMode};
 use super::style;
+use crate::model::clinical::{
+    self, ClinicalExam, Outcome, Side, TestResult, catalogue::ClinicalTest, command,
+    log as tests_log,
+};
 use crate::model::consultation::{Consultation, Kind, Status, TextField};
 use crate::model::flags::{self, FlagColor, FlagReview};
 use crate::model::questionnaire::{self, Category, PreviousResult, QuestionnaireResult};
@@ -81,6 +85,81 @@ pub enum EditorMessage {
     OpenQuestionnaire(&'static str),
     /// Écrire les résultats de la séance dans l'examen clinique.
     LogQuestionnaires,
+    /// Coche ou décoche une région de la carte « Tests cliniques ».
+    TestRegion(&'static str),
+    /// Note un résultat d'un côté (`Side::None` : test sans côté). Le même
+    /// une seconde fois l'efface.
+    TestOutcome(&'static str, Side, Outcome),
+    /// Fait avancer la cotation d'un test neurologique d'un côté.
+    TestGrade(&'static str, Side),
+    /// Une touche de la grille, quand aucun champ n'a le focus.
+    TestKey(TestKey),
+    /// Réécrire la ligne « Tests : » malgré une modification manuelle.
+    TestsRewriteLog,
+    /// Modifier l'a priori d'une hypothèse (champ en place).
+    TestPriorEdit(&'static str),
+    TestPriorInput(String),
+    TestPriorSubmit,
+    TestPriorReset(&'static str),
+    /// Ouvrir la fiche d'un test (traité par l'application).
+    OpenTestSheet(&'static str),
+    /// Un résultat complet noté depuis la fiche (côté, douleur, note).
+    TestRecord(TestResult),
+    /// Une touche de la saisie « / » dans l'examen (liste ouverte).
+    Command(CommandKey),
+    /// Clic sur une proposition de la saisie « / ».
+    CommandPick(usize),
+    /// Onglet de la carte « Tests cliniques ».
+    TestsTab(TestsTab),
+    /// Ajouter une hypothèse (onglet Hypothèses) ; sa région est cochée.
+    HypothesisAdd(&'static str),
+    /// Retirer une hypothèse : elle ne revient pas d'elle-même.
+    HypothesisDismiss(&'static str),
+}
+
+/// Les onglets de la carte « Tests cliniques ».
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TestsTab {
+    #[default]
+    Grid,
+    Hypotheses,
+}
+
+/// Une touche de la saisie « / » quand sa liste est ouverte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandKey {
+    Up,
+    Down,
+    /// Entrée : complète le nom, ou valide une commande complète.
+    Accept,
+    Close,
+}
+
+/// La saisie « / » en cours dans l'examen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommandState {
+    /// Ligne du texte, et position du jeton dans la ligne (en caractères).
+    pub line: usize,
+    pub start: usize,
+    pub end: usize,
+    pub token: String,
+    pub matches: Vec<command::Target>,
+    pub selected: usize,
+    /// La commande est complète (nom reconnu et résultat tapé).
+    pub complete: bool,
+}
+
+/// Une touche de la grille des tests cliniques.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestKey {
+    /// Ligne suivante (+1) ou précédente (−1).
+    Move(i32),
+    Outcome(Outcome),
+    Side(Side),
+    /// Efface les résultats de la ligne active.
+    Clear,
+    /// Ouvre la fiche de la ligne active.
+    Sheet,
 }
 
 /// Les deux onglets de la carte « Questionnaires ».
@@ -132,6 +211,21 @@ pub struct ConsultationEditor {
     /// passations précédentes du patient (chargés par l'application).
     pub(crate) results: Vec<QuestionnaireResult>,
     pub(crate) previous: HashMap<String, PreviousResult>,
+    /// Ligne active de la grille des tests (clavier ou dernier clic).
+    pub(crate) tests_cursor: Option<&'static str>,
+    /// Côté choisi pour le prochain résultat d'un test.
+    pending_side: Option<(&'static str, Side)>,
+    /// A priori en cours de modification : hypothèse et texte tapé.
+    pub(super) prior_edit: Option<(&'static str, String)>,
+    /// Pour chaque test, les résultats de la séance précédente du patient
+    /// (calculés par l'application).
+    pub(crate) previous_tests: HashMap<String, Vec<TestResult>>,
+    /// La saisie « / » ouverte dans l'examen.
+    pub(crate) command: Option<CommandState>,
+    /// Jeton fermé par Échap (ligne, début) : la liste ne se rouvre pas
+    /// tant qu'on reste dessus.
+    command_dismissed: Option<(usize, usize)>,
+    pub(crate) tests_tab: TestsTab,
 }
 
 impl ConsultationEditor {
@@ -164,6 +258,323 @@ impl ConsultationEditor {
             filter: None,
             results: Vec::new(),
             previous: HashMap::new(),
+            tests_cursor: None,
+            pending_side: None,
+            prior_edit: None,
+            previous_tests: HashMap::new(),
+            command: None,
+            command_dismissed: None,
+            tests_tab: TestsTab::default(),
+        }
+    }
+
+    /// Recalcule la saisie « / » d'après la ligne du curseur dans l'examen.
+    fn refresh_command(&mut self) {
+        let content = &self.contents[TextField::Examination as usize];
+        let position = content.cursor().position;
+        let Some(line) = content.line(position.line) else {
+            self.command = None;
+            return;
+        };
+        let text = line.text.to_string();
+        let mut byte = position.column.min(text.len());
+        while !text.is_char_boundary(byte) {
+            byte -= 1;
+        }
+        let column = text[..byte].chars().count();
+        let Some(token) = command::token_at(&text, column) else {
+            self.command = None;
+            self.command_dismissed = None;
+            return;
+        };
+        if self.command_dismissed == Some((position.line, token.start)) {
+            self.command = None;
+            return;
+        }
+        // Le nom : jusqu'à la première espace ou au premier signe.
+        let name: String = token.text[1..]
+            .chars()
+            .take_while(|c| !c.is_whitespace() && !matches!(c, '+' | '-' | '−' | '?' | '.'))
+            .collect();
+        let matches = command::matches(&name);
+        let selected = match &self.command {
+            Some(old) if old.line == position.line && old.start == token.start => {
+                old.selected.min(matches.len().saturating_sub(1))
+            }
+            _ => 0,
+        };
+        self.command = Some(CommandState {
+            line: position.line,
+            start: token.start,
+            end: token.end,
+            complete: command::parse(&token.text).is_some(),
+            token: token.text,
+            matches,
+            selected,
+        });
+    }
+
+    /// Remplace, dans la ligne `line` de l'examen, les caractères
+    /// `start..end` par `with`, et place le curseur juste après. Une ligne
+    /// devenue vide disparaît.
+    fn replace_in_exam(&mut self, line: usize, start: usize, end: usize, with: &str) {
+        use text_editor::{Action, Motion};
+        let field = TextField::Examination as usize;
+        let text = self.contents[field].text();
+        let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+        let Some(target) = lines.get_mut(line) else {
+            return;
+        };
+        let chars: Vec<char> = target.chars().collect();
+        let before: String = chars[..start.min(chars.len())].iter().collect();
+        let after: String = chars[end.min(chars.len())..].iter().collect();
+        let mut column = before.chars().count() + with.chars().count();
+        let mut cursor_line = line;
+        *target = format!("{before}{with}{after}");
+        if target.trim().is_empty() {
+            lines.remove(line);
+            cursor_line = line.saturating_sub(1);
+            column = lines.get(cursor_line).map_or(0, |l| l.chars().count());
+        }
+        let mut content = text_editor::Content::with_text(&lines.join("\n"));
+        for _ in 0..cursor_line {
+            content.perform(Action::Move(Motion::Down));
+        }
+        content.perform(Action::Move(Motion::Home));
+        for _ in 0..column {
+            content.perform(Action::Move(Motion::Right));
+        }
+        self.contents[field] = content;
+        self.dirty = true;
+    }
+
+    fn command_key(&mut self, key: CommandKey) {
+        let Some(state) = self.command.clone() else {
+            return;
+        };
+        match key {
+            CommandKey::Up => {
+                if let Some(s) = &mut self.command {
+                    s.selected = s.selected.saturating_sub(1);
+                }
+            }
+            CommandKey::Down => {
+                if let Some(s) = &mut self.command {
+                    s.selected = (s.selected + 1).min(s.matches.len().saturating_sub(1));
+                }
+            }
+            CommandKey::Close => {
+                self.command_dismissed = Some((state.line, state.start));
+                self.command = None;
+            }
+            CommandKey::Accept => {
+                if let Some(parsed) = command::parse(&state.token) {
+                    // Validée : la commande quitte le texte, le résultat va
+                    // dans la grille (et le bloc « Tests cliniques »).
+                    self.replace_in_exam(state.line, state.start, state.end, "");
+                    self.command = None;
+                    self.record_command(parsed);
+                } else if let Some(target) = state.matches.get(state.selected) {
+                    // Incomplète : on complète le nom.
+                    let completed = format!("/{} ", target.keyword());
+                    self.replace_in_exam(state.line, state.start, state.end, &completed);
+                    self.refresh_command();
+                }
+            }
+        }
+    }
+
+    /// Note le résultat d'une commande « / » validée.
+    fn record_command(&mut self, parsed: command::Command) {
+        let exam = &mut self.consultation.clinical;
+        match parsed {
+            command::Command::Test(result) => {
+                if let Some(t) = clinical::catalogue::test(&result.test) {
+                    exam.add_region(t.region);
+                    self.tests_cursor = Some(t.code);
+                }
+                exam.put(result);
+            }
+            command::Command::Group(h, signs) => {
+                exam.add_region(h.region);
+                for (code, sign) in h.tests.iter().zip(signs) {
+                    if let Some(o) = sign {
+                        exam.put(TestResult::new(code, o, Side::None));
+                    }
+                }
+            }
+        }
+        self.tests_changed(false);
+    }
+
+    /// Les tests cliniques de la consultation.
+    pub fn clinical(&self) -> &ClinicalExam {
+        &self.consultation.clinical
+    }
+
+    /// Les tests des régions cochées, dans l'ordre affiché.
+    pub fn visible_tests(&self) -> Vec<&'static ClinicalTest> {
+        self.consultation
+            .clinical
+            .regions
+            .iter()
+            .flat_map(|r| clinical::catalogue::tests_of(r))
+            .filter(|t| !t.is_graded())
+            .collect()
+    }
+
+    /// Le côté choisi au clavier pour la ligne active, s'il y en a un.
+    pub fn pending_side(&self, test: &str) -> Option<Side> {
+        self.pending_side
+            .filter(|(t, _)| *t == test)
+            .map(|(_, s)| s)
+    }
+
+    /// Le côté du prochain résultat : celui choisi, sinon celui du dernier
+    /// résultat noté pour ce test, sinon aucun.
+    fn side_for(&self, test: &str) -> Side {
+        if let Some((t, s)) = self.pending_side
+            && t == test
+        {
+            return s;
+        }
+        self.consultation
+            .clinical
+            .results_of(test)
+            .last()
+            .map_or(Side::None, |r| r.side)
+    }
+
+    /// Le résultat noté d'un côté (« D et G » vaut pour chacun).
+    pub fn outcome_at(&self, test: &str, side: Side) -> Option<Outcome> {
+        self.consultation
+            .clinical
+            .results_of(test)
+            .find(|r| r.side == side || (r.side == Side::Both && side != Side::None))
+            .map(|r| r.outcome)
+    }
+
+    /// La ligne « Tests : » a été modifiée ou supprimée à la main (le bouton
+    /// « Mettre à jour le texte des tests » est proposé).
+    pub fn tests_log_manual(&self) -> bool {
+        matches!(
+            tests_log::decide(
+                &self.text(TextField::Examination),
+                &self.consultation.clinical
+            ),
+            tests_log::Write::Leave { manual: true }
+        )
+    }
+
+    /// Après un changement de résultat : enregistrer, et tenir à jour la
+    /// ligne « Tests : » de l'examen (sans jamais écraser une modification
+    /// manuelle, sauf `force`).
+    fn tests_changed(&mut self, force: bool) {
+        self.dirty = true;
+        let field = TextField::Examination;
+        let text = self.contents[field as usize].text();
+        let exam = &self.consultation.clinical;
+        let write = if force {
+            tests_log::force(&text, exam)
+        } else {
+            tests_log::decide(&text, exam)
+        };
+        if let Some((updated, written)) = tests_log::apply(&text, &write) {
+            self.consultation.clinical.written = written;
+            self.replace_keeping_cursor(field, &updated);
+        }
+    }
+
+    /// Remplace le texte d'un champ en remettant le curseur où il était
+    /// (ligne et colonne, bornées au nouveau texte).
+    fn replace_keeping_cursor(&mut self, field: TextField, updated: &str) {
+        use text_editor::{Action, Motion};
+        let position = self.contents[field as usize].cursor().position;
+        let mut content = text_editor::Content::with_text(updated);
+        for _ in 0..position.line {
+            content.perform(Action::Move(Motion::Down));
+        }
+        content.perform(Action::Move(Motion::Home));
+        // La colonne d'Iced compte des octets ; on avance d'un caractère à la fois.
+        let chars = content.line(position.line).map_or(0, |l| {
+            let mut end = position.column.min(l.text.len());
+            while !l.text.is_char_boundary(end) {
+                end -= 1;
+            }
+            l.text[..end].chars().count()
+        });
+        for _ in 0..chars {
+            content.perform(Action::Move(Motion::Right));
+        }
+        self.contents[field as usize] = content;
+    }
+
+    fn test_outcome(&mut self, test: &'static str, side: Side, outcome: Outcome) {
+        self.consultation.clinical.record(test, outcome, side);
+        self.pending_side = None;
+        self.tests_cursor = Some(test);
+        self.tests_changed(false);
+    }
+
+    fn test_side(&mut self, test: &'static str, side: Side) {
+        self.tests_cursor = Some(test);
+        let exam = &mut self.consultation.clinical;
+        let results: Vec<TestResult> = exam.results_of(test).cloned().collect();
+        // Résultat noté sans côté : le côté choisi s'y applique.
+        if let [only] = results.as_slice()
+            && only.side == Side::None
+            && side != Side::None
+        {
+            let mut moved = only.clone();
+            moved.side = side;
+            exam.clear(test);
+            exam.put(moved);
+            self.pending_side = None;
+            self.tests_changed(false);
+            return;
+        }
+        self.pending_side = if self.pending_side == Some((test, side)) {
+            None
+        } else {
+            Some((test, side))
+        };
+    }
+
+    fn test_key(&mut self, key: TestKey) {
+        let tests = self.visible_tests();
+        match key {
+            TestKey::Move(delta) => {
+                let i = self
+                    .tests_cursor
+                    .and_then(|c| tests.iter().position(|t| t.code == c));
+                let next = match i {
+                    None => 0,
+                    Some(i) => {
+                        (i as i64 + i64::from(delta)).clamp(0, tests.len() as i64 - 1) as usize
+                    }
+                };
+                self.tests_cursor = tests.get(next).map(|t| t.code);
+            }
+            TestKey::Outcome(o) => {
+                if let Some(t) = self.tests_cursor {
+                    let side = self.side_for(t);
+                    self.test_outcome(t, side, o);
+                }
+            }
+            TestKey::Side(s) => {
+                if let Some(t) = self.tests_cursor {
+                    self.test_side(t, s);
+                }
+            }
+            TestKey::Clear => {
+                if let Some(t) = self.tests_cursor
+                    && self.consultation.clinical.clear(t)
+                {
+                    self.pending_side = None;
+                    self.tests_changed(false);
+                }
+            }
+            TestKey::Sheet => {}
         }
     }
 
@@ -343,6 +754,10 @@ impl ConsultationEditor {
         }
         self.notice = filled.is_empty().then_some("Aucun champ vide à remplir");
         self.consultation.template = Some(applied);
+        // Les régions de tests du modèle s'ajoutent aux régions cochées.
+        for region in &model.body.regions {
+            self.consultation.clinical.add_region(region);
+        }
         self.dirty = true;
     }
 
@@ -407,6 +822,9 @@ impl ConsultationEditor {
                     self.notice = None;
                 }
                 self.contents[field as usize].perform(action);
+                if field == TextField::Examination && !closed {
+                    self.refresh_command();
+                }
             }
             EditorMessage::ToggleSpheres => self.show_spheres = !self.show_spheres,
             EditorMessage::Close => {}
@@ -475,6 +893,93 @@ impl ConsultationEditor {
                     );
                 }
             }
+            EditorMessage::TestRegion(code) if !closed => {
+                self.consultation.clinical.toggle_region(code);
+                self.dirty = true;
+            }
+            EditorMessage::TestOutcome(test, side, o) if !closed => {
+                self.test_outcome(test, side, o)
+            }
+            EditorMessage::TestGrade(test, side) if !closed => {
+                if self.consultation.clinical.cycle_grade(test, side) {
+                    self.tests_changed(false);
+                }
+            }
+            // Se déplacer reste possible en lecture seule.
+            EditorMessage::TestKey(TestKey::Move(d)) => self.test_key(TestKey::Move(d)),
+            EditorMessage::TestKey(key) if !closed => self.test_key(key),
+            EditorMessage::TestsRewriteLog if !closed => self.tests_changed(true),
+            EditorMessage::TestPriorEdit(h) if !closed => {
+                let current = clinical::catalogue::hypothesis(h)
+                    .and_then(|hy| clinical::reasoning::prior(&self.consultation.clinical, hy))
+                    .map(|p| format!("{:.0}", p * 100.0))
+                    .unwrap_or_default();
+                self.prior_edit = Some((h, current));
+            }
+            EditorMessage::TestPriorInput(value) => {
+                if let Some((_, text)) = &mut self.prior_edit {
+                    *text = value.chars().filter(char::is_ascii_digit).take(2).collect();
+                }
+            }
+            EditorMessage::TestPriorSubmit => {
+                if let Some((h, text)) = self.prior_edit.take()
+                    && !closed
+                    && let Ok(pct) = text.parse::<u8>()
+                    && self.consultation.clinical.set_prior(h, pct)
+                {
+                    self.tests_changed(false);
+                }
+            }
+            EditorMessage::TestPriorReset(h) if !closed => {
+                self.prior_edit = None;
+                self.consultation.clinical.reset_prior(h);
+                self.tests_changed(false);
+            }
+            EditorMessage::OpenTestSheet(_) => {}
+            EditorMessage::Command(key) if !closed => self.command_key(key),
+            EditorMessage::TestsTab(tab) => self.tests_tab = tab,
+            EditorMessage::HypothesisAdd(code) if !closed => {
+                if let Some(h) = clinical::catalogue::hypothesis(code) {
+                    let exam = &mut self.consultation.clinical;
+                    exam.dismissed.retain(|d| d != code);
+                    if !exam.added.iter().any(|a| a == code) {
+                        exam.added.push(code.to_string());
+                    }
+                    exam.add_region(h.region);
+                    self.tests_changed(false);
+                }
+            }
+            EditorMessage::HypothesisDismiss(code) if !closed => {
+                let exam = &mut self.consultation.clinical;
+                exam.added.retain(|a| a != code);
+                if !exam.dismissed.iter().any(|d| d == code) {
+                    exam.dismissed.push(code.to_string());
+                }
+                self.tests_changed(false);
+            }
+            EditorMessage::CommandPick(i) if !closed => {
+                if let Some(s) = &mut self.command {
+                    s.selected = i;
+                }
+                self.command_key(CommandKey::Accept);
+            }
+            EditorMessage::TestRecord(result) if !closed => {
+                self.tests_cursor = clinical::catalogue::test(&result.test).map(|t| t.code);
+                self.consultation.clinical.put(result);
+                self.tests_changed(false);
+            }
+            EditorMessage::TestRegion(_)
+            | EditorMessage::TestOutcome(..)
+            | EditorMessage::TestGrade(..)
+            | EditorMessage::TestRecord(_)
+            | EditorMessage::Command(_)
+            | EditorMessage::HypothesisAdd(_)
+            | EditorMessage::HypothesisDismiss(_)
+            | EditorMessage::CommandPick(_)
+            | EditorMessage::TestKey(_)
+            | EditorMessage::TestsRewriteLog
+            | EditorMessage::TestPriorEdit(_)
+            | EditorMessage::TestPriorReset(_) => {}
             EditorMessage::Delete
             | EditorMessage::ApplyTemplate(_)
             | EditorMessage::ReasonSubmitted
@@ -618,6 +1123,7 @@ pub fn view<'a>(
     // Les cartes « Drapeaux » et « Questionnaires » : à droite des champs
     // si la place le permet, sinon dessous.
     let cards = column![
+        super::tests_card::view(c, editor, closed),
         super::flags_card::view(c, editor, closed),
         super::questionnaires_card::view(c, editor, closed),
     ]
@@ -920,25 +1426,115 @@ fn field<'a>(
     closed: bool,
 ) -> Element<'a, EditorMessage> {
     let placeholder = if closed { "—" } else { "…" };
-    column![
-        row![
-            text(field.label()).size(13).font(SEMIBOLD).color(c.text),
-            space::horizontal(),
-        ]
-        .align_y(Alignment::Center),
-        text_area(
-            c,
-            &editor.contents[field as usize],
-            Some(field_id(field)),
-            move |action| EditorMessage::Edit(field, action)
-        )
-        .placeholder(placeholder)
-        .min_height(72)
-        .padding(10),
+    let mut label = row![
+        text(field.label()).size(13).font(SEMIBOLD).color(c.text),
+        space::horizontal(),
     ]
-    .spacing(6)
-    .width(Length::Fill)
-    .into()
+    .align_y(Alignment::Center);
+    if field == TextField::Examination && !closed {
+        label = label.push(text("« / » pour noter un test").size(11).color(c.muted));
+    }
+    // La liste n'intercepte Entrée et les flèches que si elle propose quelque
+    // chose : sinon (« /zzz »), Entrée reste un retour à la ligne.
+    let command_open = field == TextField::Examination
+        && editor
+            .command
+            .as_ref()
+            .is_some_and(|s| s.complete || !s.matches.is_empty());
+    let zone = text_area(
+        c,
+        &editor.contents[field as usize],
+        Some(field_id(field)),
+        move |action| EditorMessage::Edit(field, action),
+    )
+    .placeholder(placeholder)
+    .min_height(72)
+    .padding(10)
+    // Liste « / » ouverte : Entrée, ↑, ↓ et Échap la pilotent ; sinon
+    // l'éditeur se comporte comme d'habitude.
+    .key_binding(move |press| {
+        use iced::keyboard::{Key, key::Named};
+        use text_editor::Binding;
+        if command_open {
+            let key = match press.key {
+                Key::Named(Named::Enter) => Some(CommandKey::Accept),
+                Key::Named(Named::ArrowUp) => Some(CommandKey::Up),
+                Key::Named(Named::ArrowDown) => Some(CommandKey::Down),
+                Key::Named(Named::Escape) => Some(CommandKey::Close),
+                _ => None,
+            };
+            if let Some(key) = key {
+                return Some(Binding::Custom(EditorMessage::Command(key)));
+            }
+        }
+        Binding::from_key_press(press)
+    });
+    let mut col = column![label, zone].spacing(6).width(Length::Fill);
+    if field == TextField::Examination
+        && let Some(state) = &editor.command
+    {
+        col = col.push(command_strip(c, editor.clinical(), state));
+    }
+    col.into()
+}
+
+/// Le bandeau de la saisie « / », sous l'examen : les tests qui
+/// correspondent, et l'aide.
+fn command_strip<'a>(
+    c: &'static Colors,
+    exam: &ClinicalExam,
+    state: &CommandState,
+) -> Element<'a, EditorMessage> {
+    let mut list = Column::new().spacing(2);
+    if state.matches.is_empty() {
+        list = list.push(text("Aucun test ne correspond").size(13).color(c.muted));
+    }
+    for (i, target) in state.matches.iter().enumerate() {
+        let (name, detail, noted) = match target {
+            command::Target::Test(t) => {
+                let region = clinical::catalogue::region(t.region).map_or("", |r| r.label);
+                let stats = t.accuracy.map_or("Se · Sp : —".to_string(), |a| {
+                    format!("Se {:.2} · Sp {:.2}", a.se, a.sp).replace("0.", ".")
+                });
+                (t.name, format!("{region} · {stats}"), exam.is_noted(t.code))
+            }
+            command::Target::Group(h) => (
+                h.name,
+                format!(
+                    "{} tests d'un coup : un signe par test (+ − ? .)",
+                    h.tests.len()
+                ),
+                false,
+            ),
+        };
+        let mut line = row![
+            text(name).size(13).font(SEMIBOLD).color(c.text),
+            text(detail).size(12).color(c.muted),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        if noted {
+            line = line.push(text("déjà noté").size(11).color(c.accent_text));
+        }
+        list = list.push(
+            button(line)
+                .padding([4, 8])
+                .width(Length::Fill)
+                .style(style::choice(c, i == state.selected))
+                .on_press(EditorMessage::CommandPick(i)),
+        );
+    }
+    let hint = if state.complete {
+        "Entrée : noter · Échap : fermer"
+    } else {
+        "Entrée : compléter le nom · ↑ ↓ : choisir · puis + − ?, d g b (côté), ! (douleur \
+         reproduite), texte libre · Échap : fermer"
+    };
+    container(column![list, text(hint).size(11).color(c.muted)].spacing(6))
+        .padding([8, 10])
+        .width(Length::Fill)
+        .style(style::popover(c))
+        .into()
 }
 
 fn footer<'a>(

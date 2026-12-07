@@ -17,6 +17,8 @@ use iced::keyboard::{self, Key, key::Named};
 use iced::{Event, Rectangle, Task, event, window};
 
 use crate::app::Message;
+use crate::model::clinical::{Outcome, Side};
+use crate::ui::consultation_editor::TestKey;
 
 /// L'index du champ qui doit recevoir le focus, parmi `total` champs.
 /// `None` : aucun champ à l'écran.
@@ -76,6 +78,20 @@ pub fn cycle<T: Send + 'static>(forward_: bool) -> Task<T> {
     operate(operation::then(count(), next)).discard()
 }
 
+/// Une touche de caractère de la grille des tests cliniques.
+fn test_key(ch: &str) -> Option<TestKey> {
+    Some(match ch.to_lowercase().as_str() {
+        "+" | "=" => TestKey::Outcome(Outcome::Positive),
+        "-" | "−" => TestKey::Outcome(Outcome::Negative),
+        "?" => TestKey::Outcome(Outcome::Inconclusive),
+        "d" => TestKey::Side(Side::Right),
+        "g" => TestKey::Side(Side::Left),
+        "b" => TestKey::Side(Side::Both),
+        "i" => TestKey::Sheet,
+        _ => return None,
+    })
+}
+
 /// Traduit une touche en message : Tab → suivant, Maj+Tab → précédent.
 ///
 /// Le statut de l'événement est ignoré exprès : aucun champ d'Iced n'insère
@@ -106,6 +122,24 @@ pub fn key_to_message(event: Event, status: event::Status, _window: window::Id) 
             key: Key::Named(Named::ArrowUp),
             ..
         }) if status == event::Status::Ignored => Some(Message::SearchMove(-1)),
+        // Les touches de la grille des tests cliniques, quand aucun champ
+        // n'a pris la touche (l'application ne s'en sert que si une
+        // consultation est affichée).
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Backspace | Named::Delete),
+            ..
+        }) if status == event::Status::Ignored => Some(Message::TestKey(TestKey::Clear)),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Character(ref ch),
+            modifiers,
+            ..
+        }) if status == event::Status::Ignored
+            && !modifiers.control()
+            && !modifiers.alt()
+            && !modifiers.logo() =>
+        {
+            test_key(ch).map(Message::TestKey)
+        }
         Event::Keyboard(keyboard::Event::KeyPressed {
             key: Key::Named(Named::Tab),
             modifiers,

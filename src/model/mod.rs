@@ -2,6 +2,7 @@
 //! dépendance à l'interface graphique.
 
 pub mod cabinet;
+pub mod clinical;
 pub mod consultation;
 pub mod document;
 pub mod flags;

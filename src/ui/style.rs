@@ -497,3 +497,77 @@ pub fn dropdown_menu(c: &'static Colors) -> impl Fn(&Theme) -> overlay::menu::St
         shadow: Shadow::default(),
     }
 }
+
+// ───────────────────────────── Tests cliniques ─────────────────────────────
+
+/// Bouton de résultat d'un test (− / + / ?) : rempli quand il est noté
+/// (`+` couleur principale, `−` couleur du texte), neutre sinon.
+pub fn outcome_button(
+    c: &'static Colors,
+    noted: Option<crate::model::clinical::Outcome>,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    use crate::model::clinical::Outcome;
+    move |_, status| {
+        let (background, text_color, border) = match noted {
+            Some(Outcome::Positive) => (c.accent, c.on_accent, c.accent),
+            Some(Outcome::Negative) => (c.text, c.surface, c.text),
+            Some(Outcome::Inconclusive) => (c.chip, c.text, c.muted),
+            None if is_hovered(status) => (c.chip, c.text, c.input_border),
+            None => (c.surface, c.muted, c.input_border),
+        };
+        button::Style {
+            background: Some(background.into()),
+            text_color,
+            border: outline(c, border),
+            ..Default::default()
+        }
+    }
+}
+
+/// La ligne active de la grille (clavier ou dernier clic).
+pub fn active_row(c: &'static Colors, active: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
+        if active {
+            container::Style {
+                background: Some(c.accent_soft.into()),
+                border: Border::default()
+                    .rounded(c.shape.radius_small)
+                    .width(2.0)
+                    .color(c.focus),
+                ..Default::default()
+            }
+        } else {
+            container::Style::default()
+        }
+    }
+}
+
+/// Boîte d'une conclusion : fond et bordure selon le verdict.
+pub fn verdict_box(
+    c: &'static Colors,
+    background: Color,
+    border: Color,
+) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(background.into()),
+        border: outline(c, border),
+        ..Default::default()
+    }
+}
+
+/// Petit bouton rond « i » (fiche d'un test).
+pub fn info_button(c: &'static Colors) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| button::Style {
+        background: Some(
+            if is_hovered(status) {
+                c.accent_soft
+            } else {
+                c.surface
+            }
+            .into(),
+        ),
+        text_color: c.accent_text,
+        border: Border::default().rounded(9.0).width(1.0).color(c.accent),
+        ..Default::default()
+    }
+}

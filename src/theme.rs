@@ -71,6 +71,9 @@ pub struct Colors {
     /// Mise en garde moins grave qu'une alerte (drapeau rouge « avis médical »).
     pub warning: Color,
     pub warning_soft: Color,
+    /// Conclusion rassurante (test clinique « peu probable »).
+    pub success: Color,
+    pub success_soft: Color,
     /// Fond neutre des pastilles (avatars, étiquettes).
     pub chip: Color,
     pub shape: Shape,
@@ -149,6 +152,8 @@ pub const CLAIR: Colors = Colors {
     danger_soft: hex(0xFEF3F2),
     warning: hex(0x8A4B00),
     warning_soft: hex(0xFFF4E0),
+    success: hex(0x2D6A1F),
+    success_soft: hex(0xEAF5E4),
     chip: hex(0xEEF0F3),
     shape: SOFT,
 };
@@ -172,6 +177,8 @@ pub const GRUVBOX: Colors = Colors {
     danger_soft: hex(0x48302B),
     warning: hex(0xFE8019),
     warning_soft: hex(0x4A3424),
+    success: hex(0xB8BB26),
+    success_soft: hex(0x3A3D1E),
     chip: hex(0x45403D),
     shape: SOFT,
 };
@@ -195,6 +202,8 @@ pub const NORD: Colors = Colors {
     danger_soft: hex(0x4F3F4A),
     warning: hex(0xEBCB8B),
     warning_soft: hex(0x4C4A42),
+    success: hex(0xA3BE8C),
+    success_soft: hex(0x3B4A3E),
     chip: hex(0x434C5E),
     shape: SOFT,
 };
@@ -221,6 +230,8 @@ pub const CATPPUCCIN_LATTE: Colors = Colors {
     danger_soft: hex(0xF6DCE2),
     warning: hex(0x9A4300),
     warning_soft: hex(0xFBE4D2),
+    success: hex(0x2C6E1E),
+    success_soft: hex(0xD6E6D9),
     chip: hex(0xDCE0E8),
     shape: SOFT,
 };
@@ -244,6 +255,8 @@ pub const CATPPUCCIN_MOCHA: Colors = Colors {
     danger_soft: hex(0x3E2535),
     warning: hex(0xFAB387),
     warning_soft: hex(0x3E2F2A),
+    success: hex(0xA6E3A1),
+    success_soft: hex(0x2A3B2E),
     chip: hex(0x313244),
     shape: SOFT,
 };
@@ -268,6 +281,8 @@ pub const SOMBRE: Colors = Colors {
     danger_soft: hex(0x3A1F1D),
     warning: hex(0xF2B55C),
     warning_soft: hex(0x3A2C17),
+    success: hex(0x7FD08A),
+    success_soft: hex(0x1F3A26),
     chip: hex(0x252A31),
     shape: SOFT,
 };
@@ -294,6 +309,8 @@ pub const ROSE_PINE_DAWN: Colors = Colors {
     danger_soft: hex(0xF6E4E6),
     warning: hex(0x935A12),
     warning_soft: hex(0xF8EAD5),
+    success: hex(0x3B6B3A),
+    success_soft: hex(0xE3EEDD),
     chip: hex(0xF4EDE8),
     shape: SOFT,
 };
@@ -318,6 +335,8 @@ pub const ROSE_PINE_MOON: Colors = Colors {
     danger_soft: hex(0x3A2536),
     warning: hex(0xF6C177),
     warning_soft: hex(0x463C35),
+    success: hex(0x95C99A),
+    success_soft: hex(0x2D3A3A),
     chip: hex(0x393552),
     shape: SOFT,
 };
@@ -341,6 +360,8 @@ pub const KANAGAWA: Colors = Colors {
     danger_soft: hex(0x43242B),
     warning: hex(0xFF9E3B),
     warning_soft: hex(0x43311F),
+    success: hex(0x98BB6C),
+    success_soft: hex(0x2B3328),
     chip: hex(0x2A2A37),
     shape: SOFT,
 };
@@ -365,6 +386,8 @@ pub const DRACULA: Colors = Colors {
     danger_soft: hex(0x4A2A33),
     warning: hex(0xFFB86C),
     warning_soft: hex(0x4A3A2C),
+    success: hex(0x50FA7B),
+    success_soft: hex(0x2F4A39),
     chip: hex(0x44475A),
     shape: SOFT,
 };
@@ -388,6 +411,8 @@ pub const TOKYO_NIGHT: Colors = Colors {
     danger_soft: hex(0x3F2533),
     warning: hex(0xFF9E64),
     warning_soft: hex(0x3F2E27),
+    success: hex(0x9ECE6A),
+    success_soft: hex(0x2A3A2A),
     chip: hex(0x292E42),
     shape: SOFT,
 };
@@ -413,6 +438,8 @@ pub const EVERFOREST: Colors = Colors {
     danger_soft: hex(0x3D3033),
     warning: hex(0xE69875),
     warning_soft: hex(0x3B3630),
+    success: hex(0xA7C080),
+    success_soft: hex(0x3C4841),
     chip: hex(0x3D484D),
     shape: SOFT,
 };
@@ -437,6 +464,8 @@ pub const GRUVBOX_LIGHT: Colors = Colors {
     danger_soft: hex(0xF5D5C3),
     warning: hex(0xAF3A03),
     warning_soft: hex(0xF6DDB9),
+    success: hex(0x5F5C0B),
+    success_soft: hex(0xEBE5B4),
     chip: hex(0xEBDBB2),
     shape: SOFT,
 };
@@ -1124,6 +1153,8 @@ pub fn blend(a: &Colors, b: &Colors, t: f32) -> Colors {
         danger_soft: m(a.danger_soft, b.danger_soft),
         warning: m(a.warning, b.warning),
         warning_soft: m(a.warning_soft, b.warning_soft),
+        success: m(a.success, b.success),
+        success_soft: m(a.success_soft, b.success_soft),
         chip: m(a.chip, b.chip),
         shape: if t < 0.5 { a.shape } else { b.shape },
     }
@@ -1465,6 +1496,8 @@ mod tests {
                 (c.danger, c.surface, "erreur sur carte"),
                 (c.warning, c.warning_soft, "mise en garde"),
                 (c.warning, c.surface, "mise en garde sur carte"),
+                (c.success, c.success_soft, "conclusion rassurante"),
+                (c.success, c.surface, "conclusion rassurante sur carte"),
                 (c.text, c.chip, "pastille"),
                 // Bulle du menu réduit ; les icônes du menu reprennent les
                 // couleurs de texte de `nav_item` (paires déjà listées).

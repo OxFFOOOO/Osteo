@@ -22,6 +22,14 @@ Elle tourne en local sur l'ordinateur, sans serveur ni navigateur.
 - Modèles de consultation propres à chaque praticien : un motif reconnu (« lumbago », « torticolis »…) propose une trame qui remplit les rubriques vides, et une liste de drapeaux rouges à écarter, avec la conduite à tenir et une ligne à consigner dans l'anamnèse. Deux exemples fournis (lombalgie, cervicalgie), à relire avant usage.
 - Drapeaux rouges et psychosociaux (orange, jaune, bleu, noir) à côté de la consultation, et questionnaires validés recommandés selon le motif et les drapeaux cochés.
 
+**Tests cliniques**
+- Carte à côté de la consultation : régions en un clic (lombaire, sacro-iliaque, cervical, épaule, hanche, genou, cheville / pied, vertiges, neurologique des membres inférieur et supérieur, signes centraux), tests rangés par structure, boutons `D − +` et `G − +` sur chaque ligne, sensibilité et spécificité affichées quand elles sont connues.
+- Examen neurologique par racine (L2–S1, C5–T1) : réflexe, force cotée de 5 à 0 et sensibilité du dermatome, de chaque côté.
+- Conclusions mises à jour à chaque résultat : probabilité après tests (a priori × rapports de vraisemblance, toujours « indicatif »), règles de groupe (Laslett, Wainner, Park, Sutlive, Ottawa cheville et genou).
+- Bloc « Tests cliniques » tenu à jour dans l'examen clinique (un test par ligne, par zone), sans jamais écraser ce que le praticien a écrit.
+- Fiche de chaque test (comment le faire, critère de positivité, Se / Sp / LR, effet du résultat), saisie au clavier dans l'examen (`/slump +d!`, `/laslett +-+.`), onglet Hypothèses (pistes repérées dans l'anamnèse, tests pour écarter ou confirmer, test suivant le plus utile), rappel du résultat de la séance précédente, régions cochées d'office par les modèles.
+- Les valeurs du catalogue ont été saisies de mémoire et restent à vérifier contre leurs sources.
+
 **Facturation** (règles françaises)
 - Numérotation `AAAA-NNNN` continue, par praticien.
 - Factures immuables une fois émises, corrections par avoir.

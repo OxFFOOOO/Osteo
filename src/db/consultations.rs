@@ -11,6 +11,7 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, Row, params, params_from_iter};
 
 use super::{Db, Result};
+use crate::model::clinical::ClinicalExam;
 use crate::model::consultation::{Consultation, Kind, Status, TextField, Visit};
 use crate::model::flags::FlagReview;
 use crate::model::template::AppliedTemplate;
@@ -18,7 +19,7 @@ use crate::model::template::AppliedTemplate;
 const DATE_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 
 /// Colonnes communes, avant les textes libres.
-const BASE_COLUMNS: [&str; 10] = [
+const BASE_COLUMNS: [&str; 11] = [
     "patient_id",
     "practitioner_id",
     "cabinet_id",
@@ -29,6 +30,7 @@ const BASE_COLUMNS: [&str; 10] = [
     "not_billed_reason",
     "applied_template",
     "flags",
+    "clinical_tests",
 ];
 
 /// Nom de la colonne SQL d'un champ texte : son code stable.
@@ -51,7 +53,7 @@ pub(super) fn erase_of_patient(conn: &Connection, patient_id: i64, now: &str) ->
     conn.execute(
         &format!(
             "UPDATE consultations SET reason = '', not_billed_reason = '', applied_template = NULL,
-                 flags = NULL,
+                 flags = NULL, clinical_tests = NULL,
                  {}, updated_at = ?2
              WHERE patient_id = ?1",
             texts.join(", ")
@@ -102,6 +104,12 @@ fn values(c: &Consultation) -> Vec<Value> {
         } else {
             Value::Text(c.flags.to_json())
         },
+        // Les tests cliniques, en JSON ; NULL si rien n'a été noté.
+        if c.clinical.is_empty() {
+            Value::Null
+        } else {
+            Value::Text(c.clinical.to_json())
+        },
     ];
     values.extend(TextField::ALL.map(|f| Value::Text(c.text(f).to_string())));
     values
@@ -129,6 +137,8 @@ fn from_row(row: &Row) -> rusqlite::Result<Consultation> {
         .as_deref()
         .and_then(FlagReview::from_json)
         .unwrap_or_default();
+    let clinical: Option<String> = row.get("clinical_tests")?;
+    c.clinical = ClinicalExam::from_json(clinical.as_deref());
     for field in TextField::ALL {
         c.set_text(field, row.get(column(field))?);
     }
@@ -331,6 +341,26 @@ mod tests {
                 in_progress: true
             }
         );
+    }
+
+    #[test]
+    fn tests_cliniques_aller_retour() {
+        use crate::model::clinical::{Outcome, Side};
+        let (db, patient_id) = base_avec_patient();
+        let mut c = Consultation::new(patient_id);
+        let id = db.insert_consultation(&c).unwrap();
+        c.id = Some(id);
+        assert!(
+            db.consultations_of(patient_id).unwrap()[0]
+                .clinical
+                .is_empty()
+        );
+
+        c.clinical.toggle_region("lombaire");
+        c.clinical.record("slump", Outcome::Positive, Side::Right);
+        c.clinical.set_prior("radiculopathie-lombaire", 40);
+        db.update_consultation(&c).unwrap();
+        assert_eq!(db.consultations_of(patient_id).unwrap()[0], c);
     }
 
     #[test]

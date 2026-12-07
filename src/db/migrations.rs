@@ -350,6 +350,73 @@ pub(super) const MIGRATIONS: &[Migration] = &[
     CREATE INDEX questionnaire_results_by_consultation
         ON questionnaire_results (consultation_id);
     "),
+    // 14 — Fiches patient (spec 009) : blocs, fiches, liens avec les
+    // modèles de consultation, fiches remises. Le code de cette version a
+    // été perdu, mais des bases ont déjà reçu cette migration : on la garde
+    // à l'identique pour que toutes les bases aient le même schéma (et pour
+    // reprendre les fiches plus tard).
+    Sql("
+    CREATE TABLE handout_blocks (
+        id              INTEGER PRIMARY KEY,
+        practitioner_id INTEGER NOT NULL REFERENCES practitioners(id) ON DELETE CASCADE,
+        kind            TEXT NOT NULL CHECK (kind IN ('key_points', 'exercise', 'scale', 'alert',
+                                                      'emergency', 'programme', 'log', 'text',
+                                                      'heading')),
+        title           TEXT NOT NULL,
+        category        TEXT NOT NULL CHECK (category IN ('comprendre', 'exercices', 'conseils',
+                                                          'alertes', 'carnets')),
+        body            TEXT NOT NULL,           -- JSON : BlockBody
+        image           BLOB,
+        image_format    TEXT CHECK (image_format IN ('png', 'jpg', 'pdf')),
+        origin          TEXT NOT NULL DEFAULT '' CHECK (origin IN ('', 'example', 'import')),
+        updated_at      TEXT NOT NULL
+    );
+    CREATE INDEX handout_blocks_by_practitioner ON handout_blocks (practitioner_id);
+    CREATE TABLE handouts (
+        id              INTEGER PRIMARY KEY,
+        practitioner_id INTEGER NOT NULL REFERENCES practitioners(id) ON DELETE CASCADE,
+        title           TEXT NOT NULL,
+        subtitle        TEXT NOT NULL DEFAULT '',
+        active          INTEGER NOT NULL DEFAULT 0,
+        origin          TEXT NOT NULL DEFAULT '' CHECK (origin IN ('', 'example', 'import')),
+        updated_at      TEXT NOT NULL,
+        UNIQUE (practitioner_id, title)
+    );
+    CREATE TABLE handout_items (
+        handout_id INTEGER NOT NULL REFERENCES handouts(id) ON DELETE CASCADE,
+        position   INTEGER NOT NULL,
+        block_id   INTEGER NOT NULL REFERENCES handout_blocks(id) ON DELETE CASCADE,
+        overrides  TEXT NOT NULL DEFAULT '{}',   -- JSON : SettingValues
+        PRIMARY KEY (handout_id, position)
+    );
+    CREATE INDEX handout_items_by_block ON handout_items (block_id);
+    CREATE TABLE handout_templates (
+        handout_id  INTEGER NOT NULL REFERENCES handouts(id) ON DELETE CASCADE,
+        template_id INTEGER NOT NULL REFERENCES consultation_templates(id) ON DELETE CASCADE,
+        PRIMARY KEY (handout_id, template_id)
+    );
+    CREATE TABLE handout_issues (
+        id              INTEGER PRIMARY KEY,
+        patient_id      INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+        consultation_id INTEGER REFERENCES consultations(id) ON DELETE SET NULL,
+        practitioner_id INTEGER REFERENCES practitioners(id) ON DELETE SET NULL,
+        handout_id      INTEGER REFERENCES handouts(id) ON DELETE SET NULL,
+        document_id     INTEGER REFERENCES documents(id) ON DELETE SET NULL,
+        title           TEXT NOT NULL,
+        issued_on       TEXT NOT NULL,           -- AAAA-MM-JJ (date de la séance)
+        issued_at       TEXT NOT NULL,
+        emailed_to      TEXT,
+        emailed_at      TEXT
+    );
+    CREATE INDEX handout_issues_by_patient ON handout_issues (patient_id, issued_on);
+    ALTER TABLE practitioners ADD COLUMN handouts_seeded INTEGER NOT NULL DEFAULT 0;
+    "),
+    // 15 — Tests cliniques d'une consultation (régions cochées, résultats,
+    // a priori modifiés…), en JSON comme les drapeaux. Le catalogue des
+    // tests est dans le code : seuls des codes stables sont enregistrés.
+    Sql("
+    ALTER TABLE consultations ADD COLUMN clinical_tests TEXT;  -- JSON : ClinicalExam
+    "),
 ];
 
 /// Schéma de la migration 5 (les données sont reprises par le code).
@@ -692,10 +759,11 @@ mod tests {
     /// Garde-fou : le nombre de migrations ne change que volontairement.
     /// Les options du profil vivent dans son JSON et n'en ajoutent aucune ;
     /// les modèles de consultation ont ajouté la 12, les drapeaux
-    /// psychosociaux et questionnaires la 13.
+    /// psychosociaux et questionnaires la 13, les fiches patient la 14,
+    /// les tests cliniques la 15.
     #[test]
     fn aucune_migration_ajoutee() {
-        assert_eq!(current_version(), 13);
+        assert_eq!(current_version(), 15);
     }
 
     #[test]
@@ -1297,5 +1365,35 @@ mod tests {
             })
             .unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn migration_15_tests_cliniques() {
+        // Une base qui a déjà reçu la 14 (fiches patient), comme celle de
+        // l'utilisateur : la 15 ajoute la colonne sans rien perdre.
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        run_until(&mut conn, 14).unwrap();
+        conn.execute_batch(
+            "INSERT INTO patients (id, family_name, birth_date, created_at)
+                 VALUES (1, 'Martin', '1992-03-12', '2026-01-01');
+             INSERT INTO consultations (id, patient_id, date, kind, status, reason, examination)
+                 VALUES (1, 1, '2026-11-27 10:00:00', 'normal', 'closed', 'Lombalgie', 'Lasègue négatif');",
+        )
+        .unwrap();
+
+        run(&mut conn).unwrap();
+
+        let (reason, exam, tests): (String, String, Option<String>) = conn
+            .query_row(
+                "SELECT reason, examination, clinical_tests FROM consultations WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (reason.as_str(), exam.as_str(), tests),
+            ("Lombalgie", "Lasègue négatif", None)
+        );
     }
 }

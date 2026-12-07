@@ -47,7 +47,7 @@ use crate::ui::admin::{AdminForm, AdminMessage};
 use crate::ui::auth::{AuthMessage, LoginForm, SetupForm, cabinet_choices};
 use crate::ui::billing::{Billing, BillingMessage, Choice, ClosingForm, ClosingMode};
 use crate::ui::calendar::{Calendar, CalendarMessage};
-use crate::ui::consultation_editor::{ConsultationEditor, EditorMessage};
+use crate::ui::consultation_editor::{ConsultationEditor, EditorMessage, TestKey};
 use crate::ui::dashboard::{Dashboard, DashboardMessage};
 use crate::ui::delete_patient::{DeleteForm, DeleteMessage};
 use crate::ui::document_form::{DocumentForm, DocumentMessage};
@@ -66,6 +66,7 @@ use crate::ui::settings_view::{
 };
 use crate::ui::sidebar::UserBlock;
 use crate::ui::templates_view::{TemplateForm, TemplatesMessage};
+use crate::ui::test_sheet::{SheetAction, SheetMessage, TestSheet};
 use crate::ui::toast::{ToastKind, Toasts};
 use crate::window_state::{self, WindowState};
 
@@ -145,6 +146,8 @@ pub enum Message {
     OpenPatientSearch,
     /// ↑ / ↓ dans la recherche : la ligne mise en avant monte ou descend.
     SearchMove(i32),
+    /// Une touche de la grille des tests cliniques (aucun champ n'a le focus).
+    TestKey(TestKey),
     /// Entrée dans la barre de recherche : ouvrir la ligne mise en avant.
     SearchSubmit,
     TabSelected(Tab),
@@ -242,6 +245,7 @@ pub enum Message {
     DeletePatient(DeleteMessage),
     /// Fenêtre de saisie d'un questionnaire.
     Questionnaire(DialogMessage),
+    TestSheet(SheetMessage),
     /// Administration : statut, retrait d'un praticien, suppression d'un
     /// cabinet (réservé aux administrateurs).
     Admin(AdminMessage),
@@ -401,6 +405,8 @@ pub struct Osteo {
     delete_form: Option<DeleteForm>,
     /// Fenêtre de saisie d'un questionnaire, si elle est ouverte.
     questionnaire_dialog: Option<QuestionnaireDialog>,
+    /// La fiche d'un test clinique ouverte (spec 010).
+    test_sheet: Option<TestSheet>,
     /// Fenêtre de confirmation d'une action d'administration, si elle est ouverte.
     admin_form: Option<AdminForm>,
     /// Page « Factures » : praticien retiré dont on affiche les factures
@@ -577,6 +583,7 @@ impl Osteo {
             send_form: None,
             delete_form: None,
             questionnaire_dialog: None,
+            test_sheet: None,
             admin_form: None,
             invoice_owner: None,
             owner_invoices: Vec::new(),
@@ -661,6 +668,7 @@ impl Osteo {
     /// Une fenêtre modale est-elle ouverte ?
     fn dialog_open(&self) -> bool {
         self.questionnaire_dialog.is_some()
+            || self.test_sheet.is_some()
             || self.send_form.is_some()
             || self.admin_form.is_some()
             || self.delete_form.is_some()
@@ -856,6 +864,21 @@ impl Osteo {
                 if self.page == Page::Patients && self.search_shown() {
                     return self.move_highlight(step);
                 }
+                if self.consultation_shown() {
+                    return self.update(Message::TestKey(TestKey::Move(step)));
+                }
+            }
+            Message::TestKey(TestKey::Sheet) => {
+                if self.consultation_shown()
+                    && let Some(code) = self.editor.as_ref().and_then(|e| e.tests_cursor)
+                {
+                    self.open_test_sheet(code);
+                }
+            }
+            Message::TestKey(key) => {
+                if self.consultation_shown() {
+                    return self.update(Message::Editor(EditorMessage::TestKey(key)));
+                }
             }
             Message::SearchSubmit => {
                 let visible = self.visible_patients();
@@ -1038,6 +1061,19 @@ impl Osteo {
                 }
             }
             Message::Questionnaire(message) => self.update_questionnaire(message),
+            Message::Editor(EditorMessage::OpenTestSheet(code)) => self.open_test_sheet(code),
+            Message::TestSheet(message) => {
+                if let Some(sheet) = &mut self.test_sheet {
+                    match sheet.update(message) {
+                        SheetAction::None => {}
+                        SheetAction::Close => self.test_sheet = None,
+                        SheetAction::Save(result) => {
+                            self.test_sheet = None;
+                            return self.update(Message::Editor(EditorMessage::TestRecord(result)));
+                        }
+                    }
+                }
+            }
             Message::Editor(EditorMessage::ReasonSubmitted) => {
                 // Entrée dans le motif : on applique le modèle s'il est seul.
                 let only = match self.editor.as_ref().map(|e| e.suggestions(&self.templates)) {
@@ -1252,6 +1288,7 @@ impl Osteo {
                 self.delete_form = None;
                 self.admin_form = None;
                 self.questionnaire_dialog = None;
+                self.test_sheet = None;
             }
             Message::Admin(message) => self.update_admin(message),
             Message::InvoiceOwner(owner) => {
@@ -2320,6 +2357,22 @@ impl Osteo {
 
     /// La recherche est-elle à l'écran (page Patients, aucun dossier ou
     /// « ‹ Patients ») ?
+    /// Ouvre la fiche d'un test (lecture seule si la consultation l'est).
+    fn open_test_sheet(&mut self, code: &str) {
+        if let Some(editor) = &self.editor {
+            self.test_sheet = TestSheet::open(code, editor.clinical(), editor.read_only());
+        }
+    }
+
+    /// Une consultation est affichée (dossier, onglet Consultations).
+    fn consultation_shown(&self) -> bool {
+        self.page == Page::Patients
+            && !self.search_shown()
+            && self.form.is_none()
+            && self.tab == Tab::Consultations
+            && self.editor.is_some()
+    }
+
     fn search_shown(&self) -> bool {
         (self.selected.is_none() && self.form.is_none()) || self.patient_list_requested
     }
@@ -2462,6 +2515,17 @@ impl Osteo {
             let previous = self.db.previous_questionnaire_results(patient_id, id)?;
             Ok((results, previous))
         });
+        // Les tests notés aux séances précédentes (« la dernière fois »).
+        if let Some(editor) = &mut self.editor {
+            let date = editor.consultation().date;
+            editor.previous_tests = crate::model::clinical::previous_results(
+                self.consultations
+                    .iter()
+                    .filter(|c| c.id != Some(id))
+                    .map(|c| (c.date, &c.clinical)),
+                date,
+            );
+        }
         match loaded {
             Ok((results, previous)) => {
                 if let Some(editor) = &mut self.editor {
@@ -4123,9 +4187,14 @@ impl Osteo {
             Screen::Main => {
                 // Les fenêtres (envoi, suppression) s'ouvrent par-dessus la
                 // page, sur un voile.
-                let modal: Option<Element<'_, Message>> = if let Some(dialog) =
-                    &self.questionnaire_dialog
+                let modal: Option<Element<'_, Message>> = if let (Some(sheet), Some(editor)) =
+                    (&self.test_sheet, &self.editor)
                 {
+                    Some(
+                        ui::test_sheet::view(colors, sheet, editor.clinical(), self.window_size)
+                            .map(Message::TestSheet),
+                    )
+                } else if let Some(dialog) = &self.questionnaire_dialog {
                     Some(
                         ui::questionnaire_dialog::view(colors, dialog, self.window_size.height)
                             .map(Message::Questionnaire),
@@ -4763,6 +4832,411 @@ mod tests {
         assert_eq!(stored(&app).len(), before + 1, "la première est gardée");
     }
 
+    // ── Tests cliniques (spec 010) ──
+
+    fn tests_msg(app: &mut Osteo, m: EditorMessage) {
+        let _ = app.update(Message::Editor(m));
+    }
+
+    #[test]
+    fn tests_cliniques_noter_enregistrer_relire() {
+        use crate::model::clinical::{Outcome, Side};
+        let mut app = app();
+        let _ = app.update(Message::NewConsultation);
+        tests_msg(&mut app, EditorMessage::TestRegion("lombaire"));
+        // Chaque côté a ses boutons ; un test sans côté aussi.
+        tests_msg(
+            &mut app,
+            EditorMessage::TestOutcome("slump", Side::Right, Outcome::Positive),
+        );
+        tests_msg(
+            &mut app,
+            EditorMessage::TestOutcome("slr", Side::Right, Outcome::Positive),
+        );
+        // Les deux côtés, avec des résultats différents.
+        tests_msg(
+            &mut app,
+            EditorMessage::TestOutcome("slr", Side::Left, Outcome::Negative),
+        );
+        // Reclic : efface (gauche seulement).
+        tests_msg(
+            &mut app,
+            EditorMessage::TestOutcome("slr", Side::Left, Outcome::Negative),
+        );
+        tests_msg(
+            &mut app,
+            EditorMessage::TestOutcome("cslr", Side::Right, Outcome::Negative),
+        );
+        tests_msg(
+            &mut app,
+            EditorMessage::TestOutcome("cslr", Side::Left, Outcome::Negative),
+        );
+        // Neurologique : force L5 droite 5 puis 4.
+        tests_msg(&mut app, EditorMessage::TestRegion("neuro-mi"));
+        tests_msg(&mut app, EditorMessage::TestGrade("l5-force", Side::Right));
+        tests_msg(&mut app, EditorMessage::TestGrade("l5-force", Side::Right));
+        let _ = app.update(Message::Autosave);
+
+        let c = &stored(&app)[0];
+        assert_eq!(c.clinical.regions, ["lombaire", "neuro-mi"]);
+        assert_eq!(c.clinical.results_of("slr").count(), 1);
+        assert_eq!(c.clinical.results_of("cslr").count(), 2);
+        assert_eq!(
+            c.text(TextField::Examination),
+            "Tests cliniques :\n\
+             Lombaire\n\
+             • Lasègue : + D\n\
+             • Lasègue croisé : − D, − G\n\
+             • Slump : + D\n\
+             Neuro membre inf.\n\
+             • Force L5 (extension de l'hallux, marche sur les talons) : 4/5 D\n\
+             → Radiculopathie lombaire : probable (≈ 68 %, indicatif)"
+        );
+
+        // Région décochée : le résultat reste.
+        tests_msg(&mut app, EditorMessage::TestRegion("lombaire"));
+        assert!(editor_of(&app).clinical().is_noted("slump"));
+
+        // Clôturée : lecture seule.
+        close_not_billed(&mut app, "Essai");
+        tests_msg(
+            &mut app,
+            EditorMessage::TestOutcome("slump", Side::None, Outcome::Negative),
+        );
+        tests_msg(&mut app, EditorMessage::TestRegion("genou"));
+        let exam = editor_of(&app).clinical();
+        assert_eq!(exam.effective("slump"), Some(Outcome::Positive));
+        assert!(!exam.has_region("genou"));
+    }
+
+    #[test]
+    fn tests_cliniques_le_texte_du_praticien_est_respecte() {
+        use crate::model::clinical::{Outcome, Side};
+        let mut app = app();
+        let _ = app.update(Message::NewConsultation);
+        type_text(&mut app, TextField::Examination, "Flexion limitée.");
+        tests_msg(&mut app, EditorMessage::TestRegion("lombaire"));
+        tests_msg(
+            &mut app,
+            EditorMessage::TestOutcome("slump", Side::None, Outcome::Negative),
+        );
+        let exam = editor_of(&app).text(TextField::Examination);
+        assert!(
+            exam.starts_with("Flexion limitée.\n\nTests cliniques :\nLombaire\n• Slump : −\n"),
+            "{exam}"
+        );
+
+        // Le praticien retouche la ligne : Osteo n'y touche plus.
+        let _ = app.update(Message::Editor(EditorMessage::Edit(
+            TextField::Examination,
+            Action::Move(iced::widget::text_editor::Motion::DocumentEnd),
+        )));
+        type_text(&mut app, TextField::Examination, " Net.");
+        let edited = editor_of(&app).text(TextField::Examination);
+        tests_msg(
+            &mut app,
+            EditorMessage::TestOutcome("slr", Side::None, Outcome::Negative),
+        );
+        assert_eq!(editor_of(&app).text(TextField::Examination), edited);
+        assert!(editor_of(&app).tests_log_manual());
+
+        // Le bouton réécrit la ligne, sans toucher au reste.
+        tests_msg(&mut app, EditorMessage::TestsRewriteLog);
+        let exam = editor_of(&app).text(TextField::Examination);
+        assert!(
+            exam.starts_with(
+                "Flexion limitée.\n\nTests cliniques :\nLombaire\n• Lasègue : −\n• Slump : −\n"
+            ),
+            "{exam}"
+        );
+        assert!(!editor_of(&app).tests_log_manual());
+    }
+
+    #[test]
+    fn tests_cliniques_a_priori_modifiable() {
+        use crate::model::clinical::{Outcome, Side};
+        let mut app = app();
+        let _ = app.update(Message::NewConsultation);
+        tests_msg(&mut app, EditorMessage::TestRegion("lombaire"));
+        tests_msg(
+            &mut app,
+            EditorMessage::TestOutcome("slr", Side::None, Outcome::Positive),
+        );
+        tests_msg(
+            &mut app,
+            EditorMessage::TestPriorEdit("radiculopathie-lombaire"),
+        );
+        tests_msg(&mut app, EditorMessage::TestPriorInput("5a0".into()));
+        tests_msg(&mut app, EditorMessage::TestPriorSubmit);
+        assert_eq!(
+            editor_of(&app).clinical().priors["radiculopathie-lombaire"],
+            50
+        );
+        assert!(
+            editor_of(&app)
+                .text(TextField::Examination)
+                .contains("≈ 55 %")
+        );
+        // Hors bornes : refusé, valeur gardée.
+        tests_msg(
+            &mut app,
+            EditorMessage::TestPriorEdit("radiculopathie-lombaire"),
+        );
+        tests_msg(&mut app, EditorMessage::TestPriorInput("0".into()));
+        tests_msg(&mut app, EditorMessage::TestPriorSubmit);
+        assert_eq!(
+            editor_of(&app).clinical().priors["radiculopathie-lombaire"],
+            50
+        );
+        tests_msg(
+            &mut app,
+            EditorMessage::TestPriorReset("radiculopathie-lombaire"),
+        );
+        assert!(editor_of(&app).clinical().priors.is_empty());
+    }
+
+    #[test]
+    fn tests_cliniques_fiche_d_un_test() {
+        use crate::model::clinical::{Outcome, Side};
+        let mut app = app();
+        let _ = app.update(Message::NewConsultation);
+        tests_msg(&mut app, EditorMessage::TestRegion("lombaire"));
+        // Échap ferme sans rien noter.
+        tests_msg(&mut app, EditorMessage::OpenTestSheet("slump"));
+        assert!(app.test_sheet.is_some());
+        let _ = app.update(Message::Escape);
+        assert!(app.test_sheet.is_none());
+        assert!(!editor_of(&app).clinical().is_noted("slump"));
+
+        tests_msg(&mut app, EditorMessage::OpenTestSheet("slr"));
+        for m in [
+            SheetMessage::Outcome(Outcome::Positive),
+            SheetMessage::Side(Side::Right),
+            SheetMessage::Pain(true),
+            SheetMessage::Note("à 40°".into()),
+            SheetMessage::Save,
+        ] {
+            let _ = app.update(Message::TestSheet(m));
+        }
+        assert!(app.test_sheet.is_none());
+        let r = &editor_of(&app).clinical().results[0];
+        assert_eq!(
+            (r.test.as_str(), r.side, r.reproduces_pain),
+            ("slr", Side::Right, true)
+        );
+        let exam = editor_of(&app).text(TextField::Examination);
+        assert!(
+            exam.contains("• Lasègue : + D (douleur reproduite) à 40°"),
+            "{exam}"
+        );
+
+        // Clôturée : la fiche se consulte, sans noter.
+        close_not_billed(&mut app, "Essai");
+        tests_msg(&mut app, EditorMessage::OpenTestSheet("slump"));
+        let _ = app.update(Message::TestSheet(SheetMessage::Outcome(Outcome::Positive)));
+        let _ = app.update(Message::TestSheet(SheetMessage::Save));
+        assert!(!editor_of(&app).clinical().is_noted("slump"));
+    }
+
+    #[test]
+    fn tests_cliniques_saisie_slash() {
+        use crate::model::clinical::{Outcome, Side};
+        use crate::ui::consultation_editor::CommandKey;
+        let mut app = app();
+        let _ = app.update(Message::NewConsultation);
+        type_text(&mut app, TextField::Examination, "Flexion limitée.\n/sl");
+        let state = editor_of(&app).command.clone().unwrap();
+        assert_eq!(state.matches[0].keyword(), "slump");
+        // Entrée complète le nom, puis la commande se tape et se valide.
+        tests_msg(&mut app, EditorMessage::Command(CommandKey::Accept));
+        assert!(
+            editor_of(&app)
+                .text(TextField::Examination)
+                .ends_with("/slump ")
+        );
+        type_text(&mut app, TextField::Examination, "+d! à 40°");
+        assert!(editor_of(&app).command.as_ref().unwrap().complete);
+        tests_msg(&mut app, EditorMessage::Command(CommandKey::Accept));
+        let editor = editor_of(&app);
+        assert!(editor.command.is_none());
+        let exam = editor.text(TextField::Examination);
+        assert!(!exam.contains("/slump"), "{exam}");
+        assert!(
+            exam.starts_with(
+                "Flexion limitée.\n\nTests cliniques :\nLombaire\n\
+             • Slump : + D (douleur reproduite) à 40°"
+            ),
+            "{exam}"
+        );
+        let r = &editor.clinical().results[0];
+        assert_eq!((r.outcome, r.side), (Outcome::Positive, Side::Right));
+        assert!(editor.clinical().has_region("lombaire"));
+
+        // Un groupe d'un coup, au début d'une ligne.
+        let _ = app.update(Message::Editor(EditorMessage::Edit(
+            TextField::Examination,
+            Action::Move(iced::widget::text_editor::Motion::DocumentStart),
+        )));
+        type_text(&mut app, TextField::Examination, "/laslett +-+.\n");
+        // Le retour à la ligne a fermé la liste sans valider : on revient sur la commande.
+        assert!(editor_of(&app).command.is_none());
+        let _ = app.update(Message::Editor(EditorMessage::Edit(
+            TextField::Examination,
+            Action::Move(iced::widget::text_editor::Motion::Left),
+        )));
+        let _ = app.update(Message::Editor(EditorMessage::Edit(
+            TextField::Examination,
+            Action::Move(iced::widget::text_editor::Motion::Right),
+        )));
+        let _ = app.update(Message::Editor(EditorMessage::Edit(
+            TextField::Examination,
+            Action::Move(iced::widget::text_editor::Motion::Up),
+        )));
+        let _ = app.update(Message::Editor(EditorMessage::Edit(
+            TextField::Examination,
+            Action::Move(iced::widget::text_editor::Motion::End),
+        )));
+        assert!(editor_of(&app).command.as_ref().is_some_and(|c| c.complete));
+        tests_msg(&mut app, EditorMessage::Command(CommandKey::Accept));
+        let exam = editor_of(&app).clinical();
+        assert_eq!(exam.effective("thigh-thrust"), Some(Outcome::Positive));
+        assert_eq!(exam.effective("si-distraction"), Some(Outcome::Negative));
+        assert_eq!(exam.effective("gaenslen"), Some(Outcome::Positive));
+        assert!(!exam.is_noted("si-compression"));
+        assert!(
+            !editor_of(&app)
+                .text(TextField::Examination)
+                .contains("/laslett")
+        );
+    }
+
+    #[test]
+    fn tests_cliniques_saisie_slash_sans_effet_ailleurs() {
+        use crate::ui::consultation_editor::CommandKey;
+        let mut app = app();
+        let _ = app.update(Message::NewConsultation);
+        // Une date n'ouvre rien.
+        type_text(&mut app, TextField::Examination, "Revu le 12/05");
+        assert!(editor_of(&app).command.is_none());
+        // Échap ferme sans rien changer ; la liste ne se rouvre pas sur ce jeton.
+        type_text(&mut app, TextField::Examination, " /zzz +");
+        assert!(editor_of(&app).command.as_ref().unwrap().matches.is_empty());
+        tests_msg(&mut app, EditorMessage::Command(CommandKey::Accept));
+        assert_eq!(
+            editor_of(&app).text(TextField::Examination),
+            "Revu le 12/05 /zzz +"
+        );
+        tests_msg(&mut app, EditorMessage::Command(CommandKey::Close));
+        type_text(&mut app, TextField::Examination, "+");
+        assert!(editor_of(&app).command.is_none());
+        assert!(editor_of(&app).clinical().is_empty());
+        // Dans un autre champ, rien.
+        type_text(&mut app, TextField::Anamnesis, "/slump +");
+        assert!(editor_of(&app).command.is_none());
+    }
+
+    #[test]
+    fn tests_cliniques_la_derniere_fois() {
+        use crate::model::clinical::{Outcome, Side};
+        let mut app = app();
+        let _ = app.update(Message::NewConsultation);
+        tests_msg(&mut app, EditorMessage::TestRegion("lombaire"));
+        tests_msg(
+            &mut app,
+            EditorMessage::TestOutcome("slump", Side::Right, Outcome::Positive),
+        );
+        close_not_billed(&mut app, "Essai");
+        let _ = app.update(Message::NewConsultation);
+        let previous = &editor_of(&app).previous_tests;
+        assert_eq!(previous["slump"][0].side, Side::Right);
+        assert!(!previous.contains_key("slr"));
+    }
+
+    #[test]
+    fn tests_cliniques_hypotheses() {
+        use crate::model::clinical::{Outcome, Side, keywords, reasoning};
+        use crate::ui::consultation_editor::TestsTab;
+        let mut app = app();
+        let _ = app.update(Message::NewConsultation);
+        type_text(
+            &mut app,
+            TextField::Anamnesis,
+            "Douleur jusqu'au mollet, aggravée à la toux.",
+        );
+        tests_msg(&mut app, EditorMessage::TestsTab(TestsTab::Hypotheses));
+        assert_eq!(editor_of(&app).tests_tab, TestsTab::Hypotheses);
+        let editor = editor_of(&app);
+        let found = keywords::suggestions(&editor.text(TextField::Anamnesis), editor.clinical());
+        assert_eq!(found[0].hypothesis.code, "radiculopathie-lombaire");
+
+        // Ajouter : la région est cochée, la saisie est partagée avec la grille.
+        tests_msg(
+            &mut app,
+            EditorMessage::HypothesisAdd("radiculopathie-lombaire"),
+        );
+        assert!(editor_of(&app).clinical().has_region("lombaire"));
+        tests_msg(
+            &mut app,
+            EditorMessage::TestOutcome("slump", Side::Right, Outcome::Positive),
+        );
+        tests_msg(&mut app, EditorMessage::TestsTab(TestsTab::Grid));
+        assert!(editor_of(&app).clinical().is_noted("slump"));
+
+        // Retirer : elle ne revient pas, même si la région reste cochée.
+        tests_msg(
+            &mut app,
+            EditorMessage::HypothesisDismiss("radiculopathie-lombaire"),
+        );
+        let exam = editor_of(&app).clinical();
+        assert!(
+            reasoning::conclusions(exam)
+                .iter()
+                .all(|c| c.hypothesis.code != "radiculopathie-lombaire")
+        );
+        assert!(keywords::suggestions("mollet", exam).is_empty());
+        // Le bloc de l'examen n'a plus sa conclusion.
+        assert!(
+            !editor_of(&app)
+                .text(TextField::Examination)
+                .contains("→ Radiculopathie")
+        );
+    }
+
+    #[test]
+    fn tests_cliniques_au_clavier() {
+        use crate::model::clinical::{Outcome, Side};
+        let mut app = app();
+        // Le dossier du patient, onglet Consultations, comme à l'écran.
+        let id = app.selected.unwrap();
+        let _ = app.update(Message::Navigate(Page::Patients));
+        let _ = app.update(Message::PatientSelected(id));
+        let _ = app.update(Message::TabSelected(Tab::Consultations));
+        let _ = app.update(Message::NewConsultation);
+        assert!(app.consultation_shown());
+        tests_msg(&mut app, EditorMessage::TestRegion("lombaire"));
+        // ↓ : première ligne (Lasègue), ↓ : Lasègue croisé, ↑ : Lasègue.
+        let _ = app.update(Message::SearchMove(1));
+        let _ = app.update(Message::SearchMove(1));
+        let _ = app.update(Message::SearchMove(-1));
+        let _ = app.update(Message::TestKey(TestKey::Side(Side::Left)));
+        let _ = app.update(Message::TestKey(TestKey::Outcome(Outcome::Positive)));
+        let exam = editor_of(&app).clinical();
+        assert_eq!(exam.results[0].test, "slr");
+        assert_eq!(exam.results[0].side, Side::Left);
+        let _ = app.update(Message::TestKey(TestKey::Clear));
+        assert!(!editor_of(&app).clinical().is_noted("slr"));
+        // Bornes : on ne sort pas de la liste.
+        for _ in 0..10 {
+            let _ = app.update(Message::SearchMove(1));
+        }
+        assert_eq!(editor_of(&app).tests_cursor, Some("kemp"));
+
+        // Dans la recherche de patients, ↑ / ↓ gardent leur rôle.
+        let _ = app.update(Message::OpenPatientSearch);
+        let _ = app.update(Message::SearchMove(1));
+        assert_eq!(editor_of(&app).tests_cursor, Some("kemp"));
+    }
+
     #[test]
     fn questionnaire_saisie_enregistrement_et_suivi() {
         use crate::model::questionnaire::Mode;
@@ -4874,6 +5348,48 @@ mod tests {
         tpl(&mut app, TemplatesMessage::Save);
         let saved = &app.db.templates_of(app.practitioner_id().unwrap()).unwrap()[0];
         assert_eq!(saved.body.questionnaires, ["tsk"]);
+    }
+
+    #[test]
+    fn regions_de_tests_du_modele_applique() {
+        use crate::model::clinical::{Outcome, Side};
+        let mut app = app();
+        let id = add_lombalgie(&mut app);
+        let mut t = app.db.templates_of(app.practitioner_id().unwrap()).unwrap()[0].clone();
+        t.body.toggle_region("lombaire");
+        t.body.toggle_region("neuro-mi");
+        app.db.update_template(&t).unwrap();
+        app.reload_templates();
+
+        let _ = app.update(Message::NewConsultation);
+        tests_msg(&mut app, EditorMessage::TestRegion("genou"));
+        tests_msg(
+            &mut app,
+            EditorMessage::TestOutcome("lachman", Side::Right, Outcome::Positive),
+        );
+        set_reason(&mut app, "Lumbago");
+        let _ = app.update(Message::Editor(EditorMessage::ApplyTemplate(id)));
+        let exam = editor_of(&app).clinical();
+        // Union : les régions déjà cochées restent, rien n'est perdu.
+        assert_eq!(exam.regions, ["genou", "lombaire", "neuro-mi"]);
+        assert!(exam.is_noted("lachman"));
+    }
+
+    #[test]
+    fn page_modeles_coche_des_regions_de_tests() {
+        let mut app = app();
+        add_lombalgie(&mut app);
+        let _ = app.update(Message::Navigate(Page::Templates));
+        for m in [
+            TemplatesMessage::ToggleRegion("epaule"),
+            TemplatesMessage::ToggleRegion("cervical"),
+            TemplatesMessage::ToggleRegion("epaule"),
+            TemplatesMessage::Save,
+        ] {
+            let _ = app.update(Message::Templates(m));
+        }
+        let saved = &app.db.templates_of(app.practitioner_id().unwrap()).unwrap()[0];
+        assert_eq!(saved.body.regions, ["cervical"]);
     }
 
     /// Enregistre un modèle « Lombalgie » actif pour le praticien connecté
