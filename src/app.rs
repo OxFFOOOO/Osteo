@@ -5681,6 +5681,32 @@ mod tests {
         );
     }
 
+    /// Ajoute un praticien depuis les paramètres (l'administrateur est
+    /// connecté) ; renvoie son identifiant.
+    fn add_practitioner(app: &mut Osteo, first: &str, family: &str, admin: bool) -> i64 {
+        let _ = app.update(Message::Navigate(Page::Settings));
+        for (field, value) in [
+            (NewPractitionerField::FirstName, first),
+            (NewPractitionerField::FamilyName, family),
+            (NewPractitionerField::Password, "collegue123"),
+            (NewPractitionerField::Confirm, "collegue123"),
+        ] {
+            let _ = app.update(Message::Settings(SettingsMessage::NewPractitionerChanged(
+                field,
+                value.into(),
+            )));
+        }
+        let _ = app.update(Message::Settings(SettingsMessage::NewPractitionerAdmin(
+            admin,
+        )));
+        let _ = app.update(Message::Settings(SettingsMessage::AddPractitioner));
+        app.practitioners
+            .iter()
+            .find(|p| p.family_name == family)
+            .and_then(|p| p.id)
+            .expect("praticien ajouté")
+    }
+
     fn pick_accent(app: &mut Osteo, hue: Hue) {
         let _ = app.update(Message::Profile(ProfileMessage::AccentPicked(hue)));
     }
@@ -5694,25 +5720,7 @@ mod tests {
         let mut app = app();
         let me = app.practitioner_id().unwrap();
         // Une collègue, qui garde l'accent d'origine.
-        let _ = app.update(Message::Navigate(Page::Settings));
-        for (field, value) in [
-            (NewPractitionerField::FirstName, "Inès"),
-            (NewPractitionerField::FamilyName, "Moreau"),
-            (NewPractitionerField::Password, "collegue123"),
-            (NewPractitionerField::Confirm, "collegue123"),
-        ] {
-            let _ = app.update(Message::Settings(SettingsMessage::NewPractitionerChanged(
-                field,
-                value.into(),
-            )));
-        }
-        let _ = app.update(Message::Settings(SettingsMessage::AddPractitioner));
-        let colleague = app
-            .practitioners
-            .iter()
-            .find(|p| p.family_name == "Moreau")
-            .and_then(|p| p.id)
-            .unwrap();
+        let colleague = add_practitioner(&mut app, "Inès", "Moreau", false);
 
         let _ = app.update(Message::Navigate(Page::Profile));
         pick_theme(&mut app, ThemeName::CatppuccinLatte);
@@ -8086,32 +8094,6 @@ mod tests {
 
         const RESERVED: &str = "Réservé à l'administrateur.";
 
-        /// Ajoute un praticien depuis les paramètres (l'administrateur est
-        /// connecté) ; renvoie son identifiant.
-        fn add(app: &mut Osteo, first: &str, family: &str, admin: bool) -> i64 {
-            let _ = app.update(Message::Navigate(Page::Settings));
-            for (field, value) in [
-                (NewPractitionerField::FirstName, first),
-                (NewPractitionerField::FamilyName, family),
-                (NewPractitionerField::Password, "collegue123"),
-                (NewPractitionerField::Confirm, "collegue123"),
-            ] {
-                let _ = app.update(Message::Settings(SettingsMessage::NewPractitionerChanged(
-                    field,
-                    value.into(),
-                )));
-            }
-            let _ = app.update(Message::Settings(SettingsMessage::NewPractitionerAdmin(
-                admin,
-            )));
-            let _ = app.update(Message::Settings(SettingsMessage::AddPractitioner));
-            app.practitioners
-                .iter()
-                .find(|p| p.family_name == family)
-                .and_then(|p| p.id)
-                .expect("praticien ajouté")
-        }
-
         fn admin_msg(m: A) -> Message {
             Message::Settings(SettingsMessage::Admin(m))
         }
@@ -8156,8 +8138,8 @@ mod tests {
         fn le_premier_praticien_est_administrateur() {
             let mut app = app();
             assert!(app.is_admin());
-            let plain = add(&mut app, "Inès", "Moreau", false);
-            let admin = add(&mut app, "Paul", "Leroy", true);
+            let plain = add_practitioner(&mut app, "Inès", "Moreau", false);
+            let admin = add_practitioner(&mut app, "Paul", "Leroy", true);
             let flag = |app: &Osteo, id| {
                 app.practitioners
                     .iter()
@@ -8396,7 +8378,7 @@ mod tests {
             assert_eq!(app.error(), Some("Il faut au moins un administrateur."));
             assert!(app.is_admin());
 
-            let other = add(&mut app, "Paul", "Leroy", false);
+            let other = add_practitioner(&mut app, "Paul", "Leroy", false);
             let _ = app.update(admin_msg(A::ToggleAdmin(other, true)));
             let _ = app.update(admin_msg(A::ToggleAdmin(me, false)));
             assert!(!app.is_admin(), "effet immédiat");
@@ -8584,7 +8566,7 @@ mod tests {
             assert!(app.patient_invoices().is_empty());
 
             // Un collègue actif n'est pas proposé.
-            let other = add(&mut app, "Paul", "Leroy", false);
+            let other = add_practitioner(&mut app, "Paul", "Leroy", false);
             let _ = app.update(Message::InvoiceOwner(Some(other)));
             assert_eq!(app.error(), Some(RESERVED));
         }
@@ -9689,7 +9671,7 @@ mod tests {
             let mut app = app();
             let _ = app.update(Message::Navigate(Page::Profile));
             frame_after(&mut app, 500);
-            let _ = app.update(Message::Profile(ProfileMessage::AccentPicked(Hue::Rose)));
+            pick_accent(&mut app, Hue::Rose);
             let rose = Look::new(ThemeName::Clair, Some(Hue::Rose));
             assert_eq!(app.theme, rose);
             assert!(app.wants_frames());
@@ -9706,7 +9688,7 @@ mod tests {
             let _ = app.update(Message::Profile(ProfileMessage::AnimationsPicked(
                 ui::profile_view::AnimationChoice::Aucune,
             )));
-            let _ = app.update(Message::Profile(ProfileMessage::AccentPicked(Hue::Violet)));
+            pick_accent(&mut app, Hue::Violet);
             let violet = Look::new(ThemeName::Clair, Some(Hue::Violet));
             assert!(std::ptr::eq(app.colors(), violet.colors()));
             assert!(!app.wants_frames());

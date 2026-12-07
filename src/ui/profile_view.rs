@@ -1200,10 +1200,10 @@ fn save_bar<'a>(
 /// premier, suivie du nom de l'accent actif. Les pastilles montrent les
 /// couleurs finales du thème (pas celles d'un fondu en cours).
 fn accent_swatches(c: &'static Colors, look: Look) -> Element<'static, ProfileMessage> {
-    let active = look.accent().hue;
+    let active = look.accent();
     let mut swatches = Row::new().spacing(6).align_y(Alignment::Center);
     for choice in look.theme.accents() {
-        let selected = choice.hue == active;
+        let selected = choice.hue == active.hue;
         let mark = if selected {
             text("✓")
                 .size(14)
@@ -1222,7 +1222,7 @@ fn accent_swatches(c: &'static Colors, look: Look) -> Element<'static, ProfileMe
         .width(style::SWATCH)
         .height(style::SWATCH)
         .on_press(ProfileMessage::AccentPicked(choice.hue))
-        .style(style::accent_swatch(c, choice.colors.accent));
+        .style(style::accent_swatch(c, choice.colors));
         let ringed = container(swatch)
             .padding(2)
             .style(style::accent_ring(c, selected));
@@ -1237,7 +1237,7 @@ fn accent_swatches(c: &'static Colors, look: Look) -> Element<'static, ProfileMe
             .gap(4),
         );
     }
-    row![swatches, text(look.accent().label).color(c.muted),]
+    row![swatches, text(active.label).color(c.muted),]
         .spacing(12)
         .align_y(Alignment::Center)
         .into()

@@ -11,7 +11,7 @@
 use iced::widget::{button, container, overlay, pick_list, text_editor, text_input};
 use iced::{Border, Color, Shadow, Theme};
 
-use crate::theme::Colors;
+use crate::theme::{AccentColors, Colors};
 use crate::ui::toast::ToastKind;
 
 // ───────────────────────────── Briques ─────────────────────────────
@@ -113,29 +113,25 @@ pub fn tooltip(c: &'static Colors) -> impl Fn(&Theme) -> container::Style {
 }
 
 /// Pastille ronde d'un accent dans les préférences : remplie de la couleur
-/// de l'accent, un peu assombrie au survol.
+/// de l'accent, avec son survol comme sur les boutons.
 pub fn accent_swatch(
     c: &'static Colors,
-    fill: Color,
+    a: AccentColors,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_, status| {
-        let fill = match status {
-            button::Status::Hovered | button::Status::Pressed => Color {
-                r: fill.r * 0.9,
-                g: fill.g * 0.9,
-                b: fill.b * 0.9,
-                ..fill
-            },
-            _ => fill,
-        };
-        button::Style {
-            background: Some(fill.into()),
-            border: Border::default()
-                .rounded(SWATCH / 2.0)
-                .width(c.shape.border_width)
-                .color(c.border),
-            ..Default::default()
-        }
+    move |_, status| button::Style {
+        background: Some(
+            if is_hovered(status) {
+                a.accent_hover
+            } else {
+                a.accent
+            }
+            .into(),
+        ),
+        border: Border::default()
+            .rounded(SWATCH / 2.0)
+            .width(c.shape.border_width)
+            .color(c.border),
+        ..Default::default()
     }
 }
 
@@ -149,7 +145,7 @@ pub fn accent_ring(c: &'static Colors, active: bool) -> impl Fn(&Theme) -> conta
         border: Border::default()
             .rounded(SWATCH / 2.0 + 4.0)
             .width(if active { 2.0 } else { 0.0 })
-            .color(if active { c.text } else { Color::TRANSPARENT }),
+            .color(c.text),
         ..Default::default()
     }
 }

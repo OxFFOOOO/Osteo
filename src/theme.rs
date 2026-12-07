@@ -495,7 +495,7 @@ impl Hue {
 
 /// Les six couleurs qui découlent d'un accent (mêmes champs, même sens que
 /// dans `Colors`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AccentColors {
     pub accent: Color,
     pub accent_soft: Color,
@@ -525,6 +525,19 @@ impl Colors {
             accent_hover: self.accent_hover,
             on_accent: self.on_accent,
             focus: self.focus,
+        }
+    }
+
+    /// Cette palette avec d'autres couleurs d'accent.
+    pub const fn with_accent(&self, a: AccentColors) -> Colors {
+        Colors {
+            accent: a.accent,
+            accent_soft: a.accent_soft,
+            accent_text: a.accent_text,
+            accent_hover: a.accent_hover,
+            on_accent: a.on_accent,
+            focus: a.focus,
+            ..*self
         }
     }
 }
@@ -971,22 +984,13 @@ impl Look {
 
         let base = self.theme.colors();
         let accent = self.accent();
-        if std::ptr::eq(accent, &self.theme.accents()[0]) {
+        if accent.hue == self.theme.accents()[0].hue {
             return base;
         }
         let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        cache.entry((self.theme, accent.hue)).or_insert_with(|| {
-            let a = accent.colors;
-            Box::leak(Box::new(Colors {
-                accent: a.accent,
-                accent_soft: a.accent_soft,
-                accent_text: a.accent_text,
-                accent_hover: a.accent_hover,
-                on_accent: a.on_accent,
-                focus: a.focus,
-                ..*base
-            }))
-        })
+        cache
+            .entry((self.theme, accent.hue))
+            .or_insert_with(|| Box::leak(Box::new(base.with_accent(accent.colors))))
     }
 
     /// Nom du thème Iced : il change avec l'accent, pour qu'Iced ne garde
@@ -1378,24 +1382,9 @@ mod tests {
             let accents = theme.accents();
             assert!((2..=8).contains(&accents.len()), "{theme:?}");
             // L'origine en premier, avec les couleurs du thème.
-            let (o, c) = (accents[0].colors, theme.colors());
             assert_eq!(
-                (
-                    o.accent,
-                    o.accent_soft,
-                    o.accent_text,
-                    o.accent_hover,
-                    o.on_accent,
-                    o.focus
-                ),
-                (
-                    c.accent,
-                    c.accent_soft,
-                    c.accent_text,
-                    c.accent_hover,
-                    c.on_accent,
-                    c.focus
-                ),
+                accents[0].colors,
+                theme.colors().accent_colors(),
                 "{theme:?}"
             );
             let hues: std::collections::HashSet<_> = accents.iter().map(|a| a.hue).collect();
