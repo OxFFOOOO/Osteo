@@ -940,7 +940,7 @@ pub static TESTS: &[ClinicalTest] = &[
             "Élévation passive du bras en rotation médiale.",
         ],
         "la douleur de l'épaule est reproduite en fin d'élévation.",
-        acc(0.68, 0.69, "Park et al., 2005"),
+        acc(0.72, 0.60, "Hegedus et al., 2012"),
         true,
     ),
     t(
@@ -955,7 +955,7 @@ pub static TESTS: &[ClinicalTest] = &[
             "Rotation médiale passive de l'épaule.",
         ],
         "la douleur antéro-latérale de l'épaule est reproduite.",
-        acc(0.72, 0.66, "Park et al., 2005"),
+        acc(0.79, 0.59, "Hegedus et al., 2012"),
         true,
     ),
     t(
@@ -982,7 +982,7 @@ pub static TESTS: &[ClinicalTest] = &[
         "",
         &["Abduction active complète du bras."],
         "la douleur apparaît entre 60° et 120° puis diminue.",
-        acc(0.74, 0.81, "Park et al., 2005"),
+        acc(0.53, 0.76, "Hegedus et al., 2012"),
         true,
     ),
     t(
@@ -1027,7 +1027,7 @@ pub static TESTS: &[ClinicalTest] = &[
             "Le patient le redescend lentement.",
         ],
         "le bras chute ou le patient ne contrôle pas la descente.",
-        acc(0.35, 0.88, "Park et al., 2005"),
+        acc(0.73, 0.77, "Miller et al., 2008"),
         true,
     ),
     t(
@@ -1410,7 +1410,7 @@ pub static TESTS: &[ClinicalTest] = &[
             "Tirer le tibia vers l'avant.",
         ],
         "la translation antérieure est augmentée par rapport à l'autre genou.",
-        acc(0.55, 0.92, "Benjaminse et al., 2006"),
+        acc(0.92, 0.91, "Benjaminse et al., 2006"),
         true,
     ),
     t(
@@ -1500,7 +1500,7 @@ pub static TESTS: &[ClinicalTest] = &[
             "Rotation du tibia puis extension progressive.",
         ],
         "un claquement douloureux est perçu sur l'interligne.",
-        acc(0.70, 0.71, "Hegedus et al., 2007"),
+        acc(0.61, 0.84, "Smith et al., 2015"),
         true,
     ),
     t(
@@ -1646,7 +1646,7 @@ pub static TESTS: &[ClinicalTest] = &[
             "Tirer le calcanéus vers l'avant.",
         ],
         "la translation est augmentée, avec un signe du creux.",
-        acc(0.96, 0.84, "van Dijk et al., 1996"),
+        acc(0.74, 0.38, "Croy et al., 2013"),
         true,
     ),
     t(
