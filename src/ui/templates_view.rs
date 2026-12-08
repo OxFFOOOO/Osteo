@@ -17,7 +17,7 @@ use super::layout::{Layout, WidthClass};
 use super::style;
 use crate::model::consultation::TextField;
 use crate::model::questionnaire::{Questionnaire, by_code, catalogue};
-use crate::model::template::{Level, RedFlag, Template};
+use crate::model::template::{Level, MAX_AGE_MONTHS, RedFlag, Template, age_label};
 use crate::theme::{BOLD, Colors, SEMIBOLD};
 use crate::ui::text_area;
 
@@ -31,6 +31,8 @@ pub enum TemplatesMessage {
     KeywordInput(String),
     AddKeyword,
     RemoveKeyword(usize),
+    /// Saisie de l'âge de proposition, en mois (chiffres seulement).
+    AgeInput(String),
     Edit(TextField, text_editor::Action),
     ToggleSpheres,
     FlagLabel(usize, String),
@@ -91,6 +93,8 @@ pub struct TemplateForm {
     original: Template,
     contents: Vec<text_editor::Content>,
     keyword_input: String,
+    /// L'âge de proposition tel qu'il est tapé (vide : jamais).
+    age_input: String,
     show_spheres: bool,
     /// Des modifications ne sont pas encore enregistrées.
     pub dirty: bool,
@@ -108,11 +112,17 @@ impl TemplateForm {
         let show_spheres = TextField::SPHERES
             .iter()
             .any(|&f| !template.body.text(f).is_empty());
+        let age_input = template
+            .body
+            .max_age_months
+            .map(|m| m.to_string())
+            .unwrap_or_default();
         Self {
             original: template.clone(),
             draft: template,
             contents,
             keyword_input: String::new(),
+            age_input,
             show_spheres,
             dirty: false,
             error: None,
@@ -148,6 +158,14 @@ impl TemplateForm {
                 self.changed();
             }
             TemplatesMessage::KeywordInput(value) => self.keyword_input = value,
+            TemplatesMessage::AgeInput(value) => {
+                // Chiffres seulement ; une valeur hors limites est refusée à
+                // l'enregistrement (`Template::validate`).
+                let digits: String = value.chars().filter(char::is_ascii_digit).take(4).collect();
+                self.draft.body.max_age_months = digits.parse().ok();
+                self.age_input = digits;
+                self.changed();
+            }
             TemplatesMessage::AddKeyword => {
                 match self.draft.body.add_keyword(&self.keyword_input) {
                     Ok(added) => {
@@ -334,6 +352,9 @@ fn list<'a>(
             count(t.body.keywords.len(), "mot-clé", "mots-clés"),
             count(t.body.flags.len(), "drapeau", "drapeaux")
         );
+        if let Some(months) = t.body.max_age_months {
+            details.push_str(&format!(" · avant {}", age_label(months)));
+        }
         if !t.body.regions.is_empty() {
             details.push_str(&format!(
                 " · {}",
@@ -485,6 +506,29 @@ fn form_card<'a>(c: &'static Colors, form: &'a TemplateForm) -> Element<'a, Temp
             .spacing(8),
         ]
         .spacing(8),
+    );
+
+    // Âge de proposition.
+    let reading = match t.body.max_age_months {
+        Some(m) if (1..=MAX_AGE_MONTHS).contains(&m) => format!("= {}", age_label(m)),
+        Some(_) => format!("entre 1 et {MAX_AGE_MONTHS} mois"),
+        None => "(vide : jamais)".to_string(),
+    };
+    card = card.push(
+        row![
+            text("Proposer d'office aux patients de moins de")
+                .size(13)
+                .color(c.text),
+            text_input("", &form.age_input)
+                .on_input(TemplatesMessage::AgeInput)
+                .padding([6, 8])
+                .width(64)
+                .style(style::input(c)),
+            text("mois").size(13).color(c.text),
+            text(reading).size(13).color(c.muted),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
     );
 
     // Textes insérés.

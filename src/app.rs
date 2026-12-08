@@ -1076,7 +1076,12 @@ impl Osteo {
             }
             Message::Editor(EditorMessage::ReasonSubmitted) => {
                 // Entrée dans le motif : on applique le modèle s'il est seul.
-                let only = match self.editor.as_ref().map(|e| e.suggestions(&self.templates)) {
+                let birth = self.selected_patient().map(|p| p.birth_date);
+                let only = match self
+                    .editor
+                    .as_ref()
+                    .map(|e| e.suggestions(&self.templates, birth))
+                {
                     Some(found) if found.len() == 1 => Some(found[0].template_id),
                     _ => None,
                 };
@@ -4548,7 +4553,7 @@ impl Osteo {
             suggestions: self
                 .editor
                 .as_ref()
-                .map(|e| e.suggestions(&self.templates))
+                .map(|e| e.suggestions(&self.templates, Some(patient.birth_date)))
                 .unwrap_or_default(),
             consultation_deletable: self.consultation_deletable(),
             history_form: self.history_form.as_ref(),
@@ -5424,10 +5429,11 @@ mod tests {
     }
 
     fn suggested(app: &Osteo) -> Vec<String> {
+        let birth = app.selected_patient().map(|p| p.birth_date);
         app.editor
             .as_ref()
             .unwrap()
-            .suggestions(&app.templates)
+            .suggestions(&app.templates, birth)
             .into_iter()
             .map(|s| s.name)
             .collect()
@@ -5475,6 +5481,44 @@ mod tests {
         assert_eq!(
             editor.consultation().text(TextField::Anamnesis),
             "Début : …"
+        );
+    }
+
+    /// Le patient sélectionné devient un nourrisson de six semaines (en
+    /// mémoire seulement : seule la suggestion en dépend).
+    fn make_infant(app: &mut Osteo) {
+        let id = app.selected.unwrap();
+        let six_weeks = chrono::Local::now().date_naive() - chrono::Days::new(42);
+        let patient = app.patients.iter_mut().find(|p| p.id == Some(id)).unwrap();
+        patient.birth_date = six_weeks;
+    }
+
+    #[test]
+    fn nourrisson_propose_par_l_age_et_applique_par_entree() {
+        let mut app = app();
+        clear_templates(&mut app);
+        let mut t = Template::new(app.practitioner_id().unwrap(), "Nourrisson");
+        t.active = true;
+        t.body.add_keyword("bébé").unwrap();
+        t.body.max_age_months = Some(24);
+        t.body
+            .set_text(TextField::Anamnesis, "Accouchement : …".into());
+        app.db.insert_template(&t).unwrap();
+        app.reload_templates();
+        let _ = app.update(Message::NewConsultation);
+
+        // Patient adulte, motif sans mot-clé : rien.
+        set_reason(&mut app, "Tourne la tête d'un seul côté");
+        assert!(suggested(&app).is_empty());
+
+        make_infant(&mut app);
+        assert_eq!(suggested(&app), ["Nourrisson"]);
+        let _ = app.update(Message::Editor(EditorMessage::ReasonSubmitted));
+        let editor = app.editor.as_ref().unwrap();
+        assert_eq!(editor.applied_template().unwrap().name, "Nourrisson");
+        assert_eq!(
+            editor.consultation().text(TextField::Anamnesis),
+            "Accouchement : …"
         );
     }
 
@@ -5760,6 +5804,40 @@ mod tests {
     }
 
     #[test]
+    fn age_de_proposition_dans_l_editeur() {
+        let mut app = app();
+        create_dorsalgie(&mut app);
+        let form = |app: &Osteo| app.templates_form.as_ref().unwrap().to_template();
+        tpl(&mut app, TemplatesMessage::AgeInput("2a4".into()));
+        assert_eq!(
+            form(&app).body.max_age_months,
+            Some(24),
+            "chiffres seulement"
+        );
+        tpl(&mut app, TemplatesMessage::AgeInput("300".into()));
+        tpl(&mut app, TemplatesMessage::Save);
+        let error = app.templates_form.as_ref().unwrap().error.clone();
+        assert_eq!(
+            error.as_deref(),
+            Some("Indiquez un nombre de mois entre 1 et 216, ou laissez vide.")
+        );
+        assert_eq!(
+            app.templates[0].body.max_age_months, None,
+            "rien d'enregistré"
+        );
+        // Annuler restaure la valeur enregistrée.
+        tpl(&mut app, TemplatesMessage::Revert);
+        assert_eq!(form(&app).body.max_age_months, None);
+        tpl(&mut app, TemplatesMessage::AgeInput("24".into()));
+        tpl(&mut app, TemplatesMessage::Save);
+        assert_eq!(app.templates[0].body.max_age_months, Some(24));
+        // Vide : jamais.
+        tpl(&mut app, TemplatesMessage::AgeInput(String::new()));
+        tpl(&mut app, TemplatesMessage::Save);
+        assert_eq!(app.templates[0].body.max_age_months, None);
+    }
+
+    #[test]
     fn creer_un_modele_puis_le_voir_propose() {
         let mut app = app();
         create_dorsalgie(&mut app);
@@ -5883,12 +5961,16 @@ mod tests {
         let mut app = app();
         let _ = app.update(Message::Navigate(Page::Templates));
         let names: Vec<&str> = app.templates.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["Cervicalgie", "Lombalgie"]);
+        assert_eq!(
+            names.len(),
+            crate::model::template_examples::examples().len()
+        );
+        assert!(names.contains(&"Lombalgie") && names.contains(&"Nourrisson"));
         assert!(app.templates.iter().all(|t| t.is_example && !t.active));
-        // Le premier de la liste est ouvert.
+        // Le premier de la liste (par nom) est ouvert.
         assert_eq!(
             app.templates_form.as_ref().unwrap().draft().name,
-            "Cervicalgie"
+            "ATM / mâchoire"
         );
 
         let _ = app.update(Message::Navigate(Page::Patients));
@@ -5897,7 +5979,12 @@ mod tests {
         assert!(suggested(&app).is_empty(), "pas proposé avant activation");
 
         // Activation de « Lombalgie » : la mention disparaît, il est proposé.
-        let lombalgie = app.templates[1].id.unwrap();
+        let lombalgie = app
+            .templates
+            .iter()
+            .find(|t| t.name == "Lombalgie")
+            .and_then(|t| t.id)
+            .unwrap();
         let _ = app.update(Message::Navigate(Page::Templates));
         tpl(&mut app, TemplatesMessage::Select(lombalgie));
         tpl(&mut app, TemplatesMessage::ActiveToggled(true));
@@ -5934,7 +6021,7 @@ mod tests {
             )
             .unwrap();
         app.db
-            .insert_template(&Template::new(me, "Dorsalgie"))
+            .insert_template(&Template::new(me, "Mon dos"))
             .unwrap();
         app.db
             .insert_template(&Template::new(99, "Hallux valgus"))
@@ -5946,10 +6033,12 @@ mod tests {
         login(&mut app, me, PASSWORD);
         let names: Vec<&str> = app.templates.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(
-            names,
-            ["Cervicalgie", "Dorsalgie", "Lombalgie"],
+            names.len(),
+            crate::model::template_examples::examples().len() + 1,
             "les siens et ses exemples, pas ceux d'un autre praticien"
         );
+        assert!(names.contains(&"Mon dos") && names.contains(&"Lombalgie"));
+        assert!(!names.contains(&"Hallux valgus"));
     }
 
     #[test]

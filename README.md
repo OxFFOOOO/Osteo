@@ -19,7 +19,7 @@ Elle tourne en local sur l'ordinateur, sans serveur ni navigateur.
 **Consultations**
 - Saisie libre par rubriques, avec enregistrement automatique.
 - Clôture de la séance avec décision de facturation (facturée ou non facturée, avec motif).
-- Modèles de consultation propres à chaque praticien : un motif reconnu (« lumbago », « torticolis »…) propose une trame qui remplit les rubriques vides, et une liste de drapeaux rouges à écarter, avec la conduite à tenir et une ligne à consigner dans l'anamnèse. Deux exemples fournis (lombalgie, cervicalgie), à relire avant usage.
+- Modèles de consultation propres à chaque praticien : un motif reconnu (« lumbago », « torticolis »…) propose une trame qui remplit les rubriques vides, et une liste de drapeaux rouges à écarter, avec la conduite à tenir et une ligne à consigner dans l'anamnèse. Quatorze exemples fournis, à relire avant usage : lombalgie, cervicalgie, dorsalgie / costalgie, épaule, hanche / fesse, genou, cheville / pied, coude / poignet / main, bilan / check-up, céphalées, ATM / mâchoire, femme enceinte, post-partum et nourrisson. Un modèle peut aussi être proposé d'office selon l'âge du patient (le modèle Nourrisson l'est avant 2 ans).
 - Drapeaux rouges et psychosociaux (orange, jaune, bleu, noir) à côté de la consultation, et questionnaires validés recommandés selon le motif et les drapeaux cochés.
 
 **Tests cliniques**

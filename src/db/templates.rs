@@ -155,23 +155,23 @@ impl Db {
         Ok(())
     }
 
-    /// Fournit les modèles d'exemple à un praticien qui ne les a jamais
-    /// reçus, et renvoie le nombre de modèles créés. Le praticien retient
-    /// les avoir reçus : un exemple supprimé n'est jamais recréé. Si l'un de
-    /// ses modèles porte déjà le nom d'un exemple, l'exemple est nommé
-    /// « <nom> (exemple) ».
+    /// Fournit à un praticien les modèles d'exemple qu'il n'a jamais reçus,
+    /// et renvoie le nombre de modèles créés. Chaque exemple reçu est retenu
+    /// par son code (table `example_templates_received`) : un exemple
+    /// supprimé ou renommé n'est jamais recréé, et un exemple ajouté dans une
+    /// version suivante arrive seul. Si l'un de ses modèles porte déjà le nom
+    /// d'un exemple, l'exemple est nommé « <nom> (exemple) ».
     pub fn seed_example_templates(&mut self, practitioner_id: i64) -> Result<usize> {
         let tx = self.conn.transaction()?;
-        let seeded: bool = tx.query_row(
-            "SELECT templates_seeded FROM practitioners WHERE id = ?1",
-            [practitioner_id],
-            |r| r.get(0),
-        )?;
-        if seeded {
-            return Ok(0);
-        }
+        let received: Vec<String> = tx
+            .prepare("SELECT code FROM example_templates_received WHERE practitioner_id = ?1")?
+            .query_map([practitioner_id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
         let mut count = 0;
         for example in examples() {
+            if received.iter().any(|c| c == example.code) {
+                continue;
+            }
             let mut t = example.template(practitioner_id);
             match insert(&tx, &t) {
                 Ok(_) => {}
@@ -181,12 +181,12 @@ impl Db {
                 }
                 Err(e) => return Err(e),
             }
+            tx.execute(
+                "INSERT INTO example_templates_received (practitioner_id, code) VALUES (?1, ?2)",
+                params![practitioner_id, example.code],
+            )?;
             count += 1;
         }
-        tx.execute(
-            "UPDATE practitioners SET templates_seeded = 1 WHERE id = ?1",
-            [practitioner_id],
-        )?;
         tx.commit()?;
         Ok(count)
     }
@@ -356,10 +356,12 @@ mod tests {
     #[test]
     fn exemples_fournis_une_seule_fois() {
         let mut db = base();
-        assert_eq!(db.seed_example_templates(1).unwrap(), 2);
+        let total = examples().len();
+        assert_eq!(db.seed_example_templates(1).unwrap(), total);
         let all = db.templates_of(1).unwrap();
         let names: Vec<&str> = all.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["Cervicalgie", "Lombalgie"]);
+        assert!(names.contains(&"Lombalgie") && names.contains(&"Cervicalgie"));
+        assert_eq!(all.len(), total);
         assert!(all.iter().all(|t| t.is_example && !t.active));
 
         assert_eq!(db.seed_example_templates(1).unwrap(), 0, "déjà reçus");
@@ -370,22 +372,58 @@ mod tests {
         assert!(db.templates_of(1).unwrap().is_empty(), "jamais recréés");
 
         // L'autre praticien reçoit les siens.
-        assert_eq!(db.seed_example_templates(2).unwrap(), 2);
-        assert_eq!(db.templates_of(2).unwrap().len(), 2);
+        assert_eq!(db.seed_example_templates(2).unwrap(), total);
+        assert_eq!(db.templates_of(2).unwrap().len(), total);
     }
 
     #[test]
-    fn exemple_au_nom_deja_pris() {
+    fn nouveaux_exemples_pour_un_praticien_deja_servi() {
         let mut db = base();
-        db.insert_template(&lombalgie(1)).unwrap();
-        assert_eq!(db.seed_example_templates(1).unwrap(), 2);
+        // Il a reçu Lombalgie et Cervicalgie avant cette version, a supprimé
+        // Cervicalgie et renommé Lombalgie.
+        db.conn
+            .execute_batch(
+                "INSERT INTO example_templates_received (practitioner_id, code)
+                     VALUES (1, 'lombalgie'), (1, 'cervicalgie');",
+            )
+            .unwrap();
+        db.insert_template(&Template::new(1, "Mon dos")).unwrap();
+        let total = examples().len();
+        assert_eq!(db.seed_example_templates(1).unwrap(), total - 2);
         let names: Vec<String> = db
             .templates_of(1)
             .unwrap()
             .into_iter()
             .map(|t| t.name)
             .collect();
-        assert_eq!(names, ["Cervicalgie", "Lombalgie", "Lombalgie (exemple)"]);
+        assert!(
+            !names
+                .iter()
+                .any(|n| n.starts_with("Lombalgie") || n.starts_with("Cervicalgie"))
+        );
+        assert_eq!(names.len(), total - 2 + 1);
+        assert_eq!(db.seed_example_templates(1).unwrap(), 0, "rien de plus");
+    }
+
+    #[test]
+    fn exemple_au_nom_deja_pris() {
+        let mut db = base();
+        let mine = db.insert_template(&lombalgie(1)).unwrap();
+        let before = db.template(mine).unwrap();
+        assert_eq!(db.seed_example_templates(1).unwrap(), examples().len());
+        let names: Vec<String> = db
+            .templates_of(1)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert!(names.contains(&"Lombalgie".to_string()));
+        assert!(names.contains(&"Lombalgie (exemple)".to_string()));
+        assert_eq!(
+            db.template(mine).unwrap(),
+            before,
+            "le sien n'est pas touché"
+        );
     }
 
     #[test]
@@ -399,5 +437,140 @@ mod tests {
             .unwrap_err();
         assert_eq!(refusal(&err), Some(Refusal::TemplateNameTaken));
         assert_eq!(db.templates_of(1).unwrap().len(), 1);
+    }
+
+    // ───────────── Couverture des mots-clés (lancée par le praticien) ─────────────
+
+    /// Le résumé de couverture des exemples sur une liste de motifs : des
+    /// **nombres** seulement (aucun texte de motif), sauf avec `detail`, qui
+    /// ajoute les motifs non reconnus les plus fréquents — pour le seul
+    /// praticien, dans son propre terminal.
+    fn coverage_report(reasons: &[String], detail: bool) -> String {
+        use crate::model::template::{Match, suggestions};
+        use std::collections::BTreeMap;
+        let templates: Vec<Template> = examples()
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let mut t = e.template(1);
+                t.id = Some(i as i64 + 1);
+                t.active = true;
+                t
+            })
+            .collect();
+        let (mut filled, mut matched, mut several) = (0, 0, 0);
+        let mut by_example: BTreeMap<String, usize> = BTreeMap::new();
+        let mut by_keyword: BTreeMap<String, usize> = BTreeMap::new();
+        let mut unmatched: BTreeMap<String, usize> = BTreeMap::new();
+        for reason in reasons {
+            if reason.trim().is_empty() {
+                continue;
+            }
+            filled += 1;
+            let found = suggestions(&templates, reason, None);
+            match found.len() {
+                0 => *unmatched.entry(fold(reason)).or_default() += 1,
+                1 => matched += 1,
+                _ => {
+                    matched += 1;
+                    several += 1;
+                }
+            }
+            for s in found {
+                *by_example.entry(s.name).or_default() += 1;
+                if let Match::Keyword(k) = s.matched {
+                    *by_keyword.entry(k).or_default() += 1;
+                }
+            }
+        }
+        let pct = |n: usize| {
+            if filled == 0 {
+                0.0
+            } else {
+                n as f64 * 100.0 / filled as f64
+            }
+        };
+        let mut out = format!(
+            "Motifs non vides        : {filled}\n\
+             Reconnus (≥ 1 exemple)  : {matched} ({:.1} %)\n\
+             Reconnus par plusieurs  : {several}\n\
+             Non reconnus            : {} ({:.1} %)\n\nPar exemple\n",
+            pct(matched),
+            filled - matched,
+            pct(filled - matched),
+        );
+        for e in examples() {
+            let n = by_example.get(e.name).copied().unwrap_or(0);
+            out.push_str(&format!("  {:<24} {n}\n", e.name));
+        }
+        out.push_str("\nPar mot-clé\n");
+        let mut keywords: Vec<_> = by_keyword.into_iter().collect();
+        keywords.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        for (k, n) in keywords {
+            out.push_str(&format!("  {k:<24} {n}\n"));
+        }
+        if detail {
+            out.push_str(
+                "\nNon reconnus les plus fréquents (NE PAS COLLER DANS UNE CONVERSATION)\n",
+            );
+            let mut rest: Vec<_> = unmatched.into_iter().collect();
+            rest.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            for (reason, n) in rest.into_iter().take(50) {
+                out.push_str(&format!("  {n:>5}  {reason}\n"));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn couverture_sans_texte_de_motif() {
+        let reasons: Vec<String> = [
+            "Lumbago",
+            "Gonalgie G",
+            "Gonalgie G",
+            "",
+            "Quelque chose d'inconnu",
+            "Dorso-lombalgie",
+        ]
+        .map(String::from)
+        .to_vec();
+        let report = coverage_report(&reasons, false);
+        assert!(report.contains("Motifs non vides        : 5"));
+        assert!(report.contains("Reconnus (≥ 1 exemple)  : 4 (80.0 %)"));
+        assert!(report.contains("Reconnus par plusieurs  : 1"));
+        assert!(report.contains("  gonalgie                 2"));
+        assert!(!report.contains("inconnu"), "aucun motif dans le résumé");
+        assert!(coverage_report(&reasons, true).contains("quelque chose d'inconnu"));
+    }
+
+    /// Mesure, **sur la base du praticien**, combien de motifs les exemples
+    /// reconnaissent. Lancé par le praticien uniquement (contrats de la
+    /// spec 012) :
+    ///
+    /// `OSTEO_COUVERTURE=<base> cargo test --release couverture_motifs -- --ignored --nocapture`
+    ///
+    /// La base est ouverte en lecture seule ; seule la colonne
+    /// `consultations.reason` est lue ; seuls des nombres sont affichés, sauf
+    /// avec `OSTEO_COUVERTURE_DETAIL=1`.
+    #[test]
+    #[ignore]
+    fn couverture_motifs() {
+        use rusqlite::OpenFlags;
+        let path = std::env::var("OSTEO_COUVERTURE")
+            .expect("Indiquez la base à mesurer : OSTEO_COUVERTURE=<chemin de la base>");
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .unwrap();
+        let reasons: Vec<String> = conn
+            .prepare("SELECT reason FROM consultations")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let detail = std::env::var("OSTEO_COUVERTURE_DETAIL").is_ok_and(|v| v == "1");
+        println!("\n{}", coverage_report(&reasons, detail));
     }
 }

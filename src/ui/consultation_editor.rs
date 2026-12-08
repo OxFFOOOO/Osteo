@@ -727,14 +727,21 @@ impl ConsultationEditor {
         self.last_saved = Some(Local::now().time());
     }
 
-    /// Les modèles à proposer pour le motif actuel : aucun si la
+    /// Les modèles à proposer pour le motif actuel et l'âge du patient
+    /// (`birth_date`, calculé à la date de la consultation) : aucun si la
     /// consultation est clôturée ou a déjà un modèle, et sans ceux que le
     /// praticien a ignorés.
-    pub fn suggestions(&self, templates: &[Template]) -> Vec<Suggestion> {
+    pub fn suggestions(
+        &self,
+        templates: &[Template],
+        birth_date: Option<chrono::NaiveDate>,
+    ) -> Vec<Suggestion> {
         if self.consultation.is_closed() || self.consultation.template.is_some() {
             return Vec::new();
         }
-        template::suggestions(templates, &self.consultation.reason)
+        let age = birth_date
+            .and_then(|b| crate::model::patient::months_on(b, self.consultation.date.date()));
+        template::suggestions(templates, &self.consultation.reason, age)
             .into_iter()
             .filter(|s| !self.ignored.contains(&s.template_id))
             .collect()
@@ -1179,7 +1186,7 @@ fn template_banner<'a>(
         row![
             text("Modèle disponible :").size(13).color(c.accent_text),
             text(s.name).size(13).font(SEMIBOLD).color(c.accent_text),
-            text(format!("(mot reconnu : « {} »)", s.keyword))
+            text(format!("({})", s.matched.describe()))
                 .size(13)
                 .color(c.accent_text),
             space::horizontal(),

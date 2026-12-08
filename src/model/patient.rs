@@ -261,6 +261,24 @@ pub fn age_on(birth: NaiveDate, today: NaiveDate) -> i32 {
     age
 }
 
+/// Âge en mois révolus à une date donnée ; `None` si la naissance est après
+/// cette date (date incohérente). Un mois anniversaire qui n'existe pas
+/// tombe le dernier jour du mois : né le 31 janvier, on a 1 mois le
+/// 28 février.
+pub fn months_on(birth: NaiveDate, on: NaiveDate) -> Option<u32> {
+    if birth > on {
+        return None;
+    }
+    let mut months = (on.year() - birth.year()) * 12 + on.month() as i32 - birth.month() as i32;
+    // Jour anniversaire pas encore atteint ce mois-ci : un mois de moins.
+    // `checked_add_months` recale le 31 sur le dernier jour du mois.
+    let anniversary = birth.checked_add_months(chrono::Months::new(months.max(0) as u32));
+    if anniversary.is_some_and(|d| d > on) {
+        months -= 1;
+    }
+    u32::try_from(months).ok()
+}
+
 /// Patients fictifs, proposés quand la base est vide.
 pub fn demo_patients() -> Vec<Patient> {
     let date = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).expect("date valide");
@@ -374,5 +392,28 @@ mod tests {
         assert!(matches("MART"));
         assert!(matches("0612"));
         assert!(!matches("Bernard"));
+    }
+
+    #[test]
+    fn age_en_mois_revolus() {
+        let d = |y, m, j| NaiveDate::from_ymd_opt(y, m, j).unwrap();
+        assert_eq!(months_on(d(2026, 1, 31), d(2026, 1, 31)), Some(0));
+        assert_eq!(months_on(d(2026, 1, 31), d(2026, 2, 27)), Some(0));
+        assert_eq!(months_on(d(2026, 1, 31), d(2026, 2, 28)), Some(1));
+        assert_eq!(months_on(d(2026, 1, 31), d(2026, 3, 30)), Some(1));
+        assert_eq!(months_on(d(2026, 1, 31), d(2026, 3, 31)), Some(2));
+        assert_eq!(months_on(d(2026, 1, 15), d(2026, 2, 14)), Some(0));
+        assert_eq!(months_on(d(2026, 1, 15), d(2026, 2, 15)), Some(1));
+        assert_eq!(months_on(d(2024, 6, 10), d(2026, 6, 9)), Some(23));
+        assert_eq!(
+            months_on(d(2024, 6, 10), d(2026, 6, 10)),
+            Some(24),
+            "2 ans révolus"
+        );
+        assert_eq!(
+            months_on(d(2026, 6, 10), d(2026, 6, 9)),
+            None,
+            "naissance après la date"
+        );
     }
 }

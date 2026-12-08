@@ -118,6 +118,23 @@ pub struct TemplateBody {
     /// Les régions de tests cliniques cochées d'office (codes du catalogue
     /// des tests). Absent des modèles plus anciens : liste vide.
     pub regions: Vec<String>,
+    /// Âge (en mois) en dessous duquel le modèle est proposé d'office, même
+    /// sans mot-clé dans le motif (ex. 24 pour « Nourrisson »). `None` :
+    /// jamais. Absent des modèles plus anciens.
+    pub max_age_months: Option<u32>,
+}
+
+/// Plus grand âge de proposition accepté : 18 ans.
+pub const MAX_AGE_MONTHS: u32 = 216;
+
+/// Un âge en mois écrit simplement : « 6 mois », « 1 an », « 18 mois »,
+/// « 2 ans ».
+pub fn age_label(months: u32) -> String {
+    match (months % 12, months / 12) {
+        (0, 1) => "1 an".to_string(),
+        (0, years) if years > 0 => format!("{years} ans"),
+        _ => format!("{months} mois"),
+    }
 }
 
 /// Pourquoi un mot-clé est refusé.
@@ -200,6 +217,8 @@ pub enum TemplateError {
     NameEmpty,
     /// Le drapeau n° `.0` (à partir de 0) n'a pas de libellé.
     FlagLabelEmpty(usize),
+    /// L'âge de proposition n'est pas entre 1 et `MAX_AGE_MONTHS` mois.
+    AgeInvalid,
 }
 
 impl TemplateError {
@@ -208,6 +227,9 @@ impl TemplateError {
             TemplateError::NameEmpty => "Donnez un nom au modèle.".to_string(),
             TemplateError::FlagLabelEmpty(i) => {
                 format!("Le drapeau rouge n° {} n'a pas de libellé.", i + 1)
+            }
+            TemplateError::AgeInvalid => {
+                format!("Indiquez un nombre de mois entre 1 et {MAX_AGE_MONTHS}, ou laissez vide.")
             }
         }
     }
@@ -255,6 +277,13 @@ impl Template {
         {
             return Err(TemplateError::FlagLabelEmpty(i));
         }
+        if self
+            .body
+            .max_age_months
+            .is_some_and(|m| m == 0 || m > MAX_AGE_MONTHS)
+        {
+            return Err(TemplateError::AgeInvalid);
+        }
         Ok(())
     }
 }
@@ -301,41 +330,79 @@ impl AppliedTemplate {
 
 // ───────────────────── Suggestion, application, retrait ─────────────────────
 
-/// Un modèle proposé pour le motif saisi.
+/// Pourquoi un modèle est proposé.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Match {
+    /// Un mot-clé figure dans le motif (tel que le praticien l'a écrit).
+    Keyword(String),
+    /// Le patient est plus jeune que l'âge de proposition du modèle (en mois).
+    Age(u32),
+}
+
+impl Match {
+    /// Le texte affiché entre parenthèses après le nom du modèle.
+    pub fn describe(&self) -> String {
+        match self {
+            Match::Keyword(k) => format!("mot reconnu : « {k} »"),
+            Match::Age(months) => format!("patient de moins de {}", age_label(*months)),
+        }
+    }
+}
+
+/// Un modèle proposé pour la consultation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Suggestion {
     pub template_id: i64,
     pub name: String,
-    /// Le mot-clé reconnu dans le motif, tel que le praticien l'a écrit.
-    pub keyword: String,
+    pub matched: Match,
 }
 
-/// Les modèles **actifs** dont un mot-clé figure dans le motif (sans tenir
-/// compte des majuscules ni des accents), triés par nom. Pour chaque modèle,
-/// on retient le mot-clé reconnu le plus long : c'est le plus parlant.
-pub fn suggestions(templates: &[Template], reason: &str) -> Vec<Suggestion> {
+/// Les modèles **actifs** à proposer, triés par nom : ceux dont un mot-clé
+/// figure dans le motif (sans tenir compte des majuscules ni des accents),
+/// et ceux dont l'âge de proposition dépasse l'âge du patient
+/// (`age_months`, à la date de la consultation ; `None` si inconnu). Le
+/// mot-clé l'emporte quand les deux s'appliquent : c'est le plus parlant,
+/// et pour chaque modèle on retient le mot-clé reconnu le plus long.
+pub fn suggestions(
+    templates: &[Template],
+    reason: &str,
+    age_months: Option<u32>,
+) -> Vec<Suggestion> {
     let reason = fold(reason);
-    if reason.chars().count() < MIN_KEYWORD_LEN {
-        return Vec::new();
-    }
+    let reason_usable = reason.chars().count() >= MIN_KEYWORD_LEN;
     let mut found: Vec<Suggestion> = templates
         .iter()
         .filter(|t| t.active)
         .filter_map(|t| {
-            let keyword = t
-                .body
-                .keywords
-                .iter()
-                .map(|k| (k, fold(k)))
-                .filter(|(_, folded)| {
-                    folded.chars().count() >= MIN_KEYWORD_LEN && reason.contains(folded.as_str())
+            let keyword = reason_usable
+                .then(|| {
+                    t.body
+                        .keywords
+                        .iter()
+                        .map(|k| (k, fold(k)))
+                        .filter(|(_, folded)| {
+                            folded.chars().count() >= MIN_KEYWORD_LEN
+                                && reason.contains(folded.as_str())
+                        })
+                        .max_by_key(|(_, folded)| folded.chars().count())
+                        .map(|(k, _)| k.clone())
                 })
-                .max_by_key(|(_, folded)| folded.chars().count())?;
+                .flatten();
+            let matched = match keyword {
+                Some(k) => Match::Keyword(k),
+                None => {
+                    let max = t.body.max_age_months?;
+                    if age_months? >= max {
+                        return None;
+                    }
+                    Match::Age(max)
+                }
+            };
             Some(Suggestion {
                 // `?` : un modèle jamais enregistré (sans numéro) est ignoré.
                 template_id: t.id?,
                 name: t.name.clone(),
-                keyword: keyword.0.clone(),
+                matched,
             })
         })
         .collect();
@@ -824,7 +891,13 @@ mod tests {
     fn noms(found: &[Suggestion]) -> Vec<(&str, &str)> {
         found
             .iter()
-            .map(|s| (s.name.as_str(), s.keyword.as_str()))
+            .map(|s| {
+                let why = match &s.matched {
+                    Match::Keyword(k) => k.as_str(),
+                    Match::Age(_) => "âge",
+                };
+                (s.name.as_str(), why)
+            })
             .collect()
     }
 
@@ -837,14 +910,14 @@ mod tests {
             &["lumbago", "lombalgie aiguë"],
         )];
         assert_eq!(
-            noms(&suggestions(&templates, "Lumbago depuis hier")),
+            noms(&suggestions(&templates, "Lumbago depuis hier", None)),
             [("Lombalgie", "lumbago")]
         );
         assert_eq!(
-            noms(&suggestions(&templates, "LOMBALGIE  AÏGUE droite")),
+            noms(&suggestions(&templates, "LOMBALGIE  AÏGUE droite", None)),
             [("Lombalgie", "lombalgie aiguë")]
         );
-        assert!(suggestions(&templates, "Entorse cheville").is_empty());
+        assert!(suggestions(&templates, "Entorse cheville", None).is_empty());
     }
 
     #[test]
@@ -853,11 +926,11 @@ mod tests {
             modele(1, "Lombalgie", true, &["lum"]),
             modele(2, "Cervicalgie", false, &["torticolis"]),
         ];
-        assert!(suggestions(&templates, "lu").is_empty());
-        assert!(suggestions(&templates, " ").is_empty());
-        assert_eq!(suggestions(&templates, "lum").len(), 1);
+        assert!(suggestions(&templates, "lu", None).is_empty());
+        assert!(suggestions(&templates, " ", None).is_empty());
+        assert_eq!(suggestions(&templates, "lum", None).len(), 1);
         assert!(
-            suggestions(&templates, "Torticolis au réveil").is_empty(),
+            suggestions(&templates, "Torticolis au réveil", None).is_empty(),
             "un brouillon n'est jamais proposé"
         );
     }
@@ -870,7 +943,7 @@ mod tests {
             modele(3, "Dorsalgie", true, &["dorsal"]),
         ];
         assert_eq!(
-            noms(&suggestions(&templates, "Mal de dos et nuque raide")),
+            noms(&suggestions(&templates, "Mal de dos et nuque raide", None)),
             [("Cervicalgie", "nuque"), ("Lombalgie", "mal de dos")]
         );
     }
@@ -1014,5 +1087,79 @@ mod tests {
         .unwrap();
         assert_eq!(short.answers, vec![Answer::Yes, Answer::Unknown]);
         assert_eq!(AppliedTemplate::from_json("pas du json"), None);
+    }
+
+    fn nourrisson(id: i64, active: bool, max: Option<u32>) -> Template {
+        let mut t = modele(id, "Nourrisson", active, &["bébé", "plagiocéphalie"]);
+        t.body.max_age_months = max;
+        t
+    }
+
+    #[test]
+    fn suggestion_par_l_age() {
+        let templates = [
+            nourrisson(1, true, Some(24)),
+            modele(2, "Cervicalgie", true, &["torticolis"]),
+        ];
+        assert_eq!(
+            noms(&suggestions(&templates, "", Some(23))),
+            [("Nourrisson", "âge")]
+        );
+        assert_eq!(
+            suggestions(&templates, "", Some(0))[0].matched,
+            Match::Age(24)
+        );
+        assert!(
+            suggestions(&templates, "", Some(24)).is_empty(),
+            "2 ans révolus"
+        );
+        assert!(suggestions(&templates, "", None).is_empty(), "âge inconnu");
+        assert!(suggestions(&templates, "Mal de dos", Some(40)).is_empty());
+        // Mot-clé et âge : le mot-clé l'emporte ; plusieurs modèles, triés.
+        assert_eq!(
+            noms(&suggestions(
+                &templates,
+                "Torticolis, bébé de 2 mois",
+                Some(2)
+            )),
+            [("Cervicalgie", "torticolis"), ("Nourrisson", "bébé")]
+        );
+        assert_eq!(
+            noms(&suggestions(&templates, "Torticolis", Some(2))),
+            [("Cervicalgie", "torticolis"), ("Nourrisson", "âge")]
+        );
+        // Mot-clé à tout âge.
+        assert_eq!(
+            noms(&suggestions(&templates, "Plagiocéphalie", Some(40))),
+            [("Nourrisson", "plagiocéphalie")]
+        );
+        // Un brouillon n'est jamais proposé, même par l'âge.
+        assert!(suggestions(&[nourrisson(1, false, Some(24))], "", Some(3)).is_empty());
+        // Sans âge de proposition : seulement les mots-clés.
+        assert!(suggestions(&[nourrisson(1, true, None)], "", Some(3)).is_empty());
+    }
+
+    #[test]
+    fn age_de_proposition() {
+        assert_eq!(age_label(6), "6 mois");
+        assert_eq!(age_label(12), "1 an");
+        assert_eq!(age_label(18), "18 mois");
+        assert_eq!(age_label(24), "2 ans");
+        assert_eq!(Match::Age(24).describe(), "patient de moins de 2 ans");
+        assert_eq!(
+            Match::Keyword("lumbago".into()).describe(),
+            "mot reconnu : « lumbago »"
+        );
+        let mut t = nourrisson(1, true, Some(1));
+        assert_eq!(t.validate(), Ok(()));
+        t.body.max_age_months = Some(MAX_AGE_MONTHS);
+        assert_eq!(t.validate(), Ok(()));
+        for wrong in [0, MAX_AGE_MONTHS + 1] {
+            t.body.max_age_months = Some(wrong);
+            assert_eq!(t.validate(), Err(TemplateError::AgeInvalid));
+        }
+        // Un ancien modèle enregistré sans ce champ : pas d'âge.
+        let old: TemplateBody = serde_json::from_str(r#"{"keywords":["dos"]}"#).unwrap();
+        assert_eq!(old.max_age_months, None);
     }
 }

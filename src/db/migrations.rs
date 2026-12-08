@@ -420,7 +420,77 @@ pub(super) const MIGRATIONS: &[Migration] = &[
     // 16 — Listes de drapeaux rouges complétées pour les modèles d'exemple
     // « Lombalgie » et « Cervicalgie » déjà installés (spec 011).
     Code(example_red_flags),
+    // 17 — Exemples reçus, un par un (spec 012) : de nouveaux exemples
+    // peuvent ainsi être livrés à un praticien qui a déjà les anciens. Les
+    // exemples « Lombalgie » et « Cervicalgie » installés reçoivent les
+    // nouveaux mots-clés.
+    Code(examples_received),
 ];
+
+/// Migration 17 : registre des exemples reçus par praticien. Un praticien
+/// qui avait reçu les exemples (indicateur global `templates_seeded`, qui
+/// n'est plus lu) les a reçus tous les deux : Lombalgie et Cervicalgie.
+fn examples_received(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE example_templates_received (
+             practitioner_id INTEGER NOT NULL REFERENCES practitioners(id) ON DELETE CASCADE,
+             code            TEXT NOT NULL,
+             PRIMARY KEY (practitioner_id, code)
+         );
+         INSERT INTO example_templates_received (practitioner_id, code)
+             SELECT id, 'lombalgie' FROM practitioners WHERE templates_seeded = 1
+             UNION ALL
+             SELECT id, 'cervicalgie' FROM practitioners WHERE templates_seeded = 1;",
+    )?;
+    example_keywords(conn)
+}
+
+/// Migration 17 (suite) : les modèles nommés « Lombalgie » / « Cervicalgie »
+/// (éventuellement suivis de « (exemple) ») reçoivent les mots-clés ajoutés
+/// à l'exemple qui leur manquent (aux accents et majuscules près). Rien
+/// n'est retiré ni réordonné ; un contenu illisible est laissé tel quel.
+fn example_keywords(conn: &Connection) -> Result<()> {
+    use crate::model::text::fold;
+    let rows: Vec<(i64, String, String)> = conn
+        .prepare("SELECT id, name, body FROM consultation_templates")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, name, body) in rows {
+        let added = crate::model::template_examples::keywords_added(&name);
+        if added.is_empty() {
+            continue;
+        }
+        // `Value` : un champ inconnu de cette version est conservé.
+        let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&body) else {
+            continue;
+        };
+        let Some(object) = json.as_object_mut() else {
+            continue;
+        };
+        let keywords = object
+            .entry("keywords")
+            .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+        let Some(list) = keywords.as_array_mut() else {
+            continue;
+        };
+        let mut known: Vec<String> = list.iter().filter_map(|k| k.as_str().map(fold)).collect();
+        let mut changed = false;
+        for k in added {
+            if !known.contains(&fold(k)) {
+                list.push(serde_json::Value::String(k.to_string()));
+                known.push(fold(k));
+                changed = true;
+            }
+        }
+        if changed {
+            conn.execute(
+                "UPDATE consultation_templates SET body = ?1 WHERE id = ?2",
+                params![json.to_string(), id],
+            )?;
+        }
+    }
+    Ok(())
+}
 
 /// Migration 16 : les modèles nommés comme un exemple (« Lombalgie »,
 /// « Cervicalgie », éventuellement suivis de « (exemple) ») reçoivent les
@@ -798,10 +868,11 @@ mod tests {
     /// Les options du profil vivent dans son JSON et n'en ajoutent aucune ;
     /// les modèles de consultation ont ajouté la 12, les drapeaux
     /// psychosociaux et questionnaires la 13, les fiches patient la 14,
-    /// les tests cliniques la 15, les drapeaux rouges des exemples la 16.
+    /// les tests cliniques la 15, les drapeaux rouges des exemples la 16,
+    /// le registre des exemples reçus la 17.
     #[test]
     fn aucune_migration_ajoutee() {
-        assert_eq!(current_version(), 16);
+        assert_eq!(current_version(), 17);
     }
 
     #[test]
@@ -1483,7 +1554,7 @@ mod tests {
         )
         .unwrap();
 
-        run(&mut conn).unwrap();
+        run_until(&mut conn, 16).unwrap();
 
         let body = |id: i64| -> (String, bool, String) {
             conn.query_row(
@@ -1516,5 +1587,88 @@ mod tests {
             )
             .unwrap();
         assert_eq!(AppliedTemplate::from_json(&kept).unwrap().flags.len(), 8);
+    }
+
+    #[test]
+    fn migration_17_registre_des_exemples() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        run_until(&mut conn, 16).unwrap();
+        conn.execute_batch(
+            "INSERT INTO practitioners (id, family_name, profile, created_at, is_admin, templates_seeded)
+                 VALUES (1, 'Servi', '{}', '', 1, 1), (2, 'Nouveau', '{}', '', 0, 0);",
+        )
+        .unwrap();
+
+        run_until(&mut conn, 17).unwrap();
+
+        let received: Vec<(i64, String)> = conn
+            .prepare("SELECT practitioner_id, code FROM example_templates_received ORDER BY 1, 2")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            received,
+            [(1, "cervicalgie".to_string()), (1, "lombalgie".to_string())],
+            "seul le praticien déjà servi a reçu les deux exemples"
+        );
+    }
+
+    #[test]
+    fn migration_17_mots_cles_des_exemples() {
+        use crate::model::template::TemplateBody;
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        run_until(&mut conn, 16).unwrap();
+        conn.execute_batch(
+            "INSERT INTO practitioners (id, family_name, profile, created_at, is_admin)
+                 VALUES (1, 'Praticien', '{}', '', 1);",
+        )
+        .unwrap();
+        // Un « Lombalgie » retouché (un mot-clé à lui, « Lomb » déjà là en
+        // majuscules, un champ inconnu de cette version), un exemple
+        // renommé « (exemple) », un modèle du praticien, un contenu illisible.
+        let lombalgie = r#"{"keywords":["mon mot","Lomb"],"futur":42,"flags":[]}"#;
+        let insert = "INSERT INTO consultation_templates
+                          (id, practitioner_id, name, active, is_example, body, updated_at)
+                      VALUES (?1, 1, ?2, 1, 0, ?3, '2026-11-01 10:00:00')";
+        conn.execute(insert, params![1, "Lombalgie", lombalgie])
+            .unwrap();
+        conn.execute(
+            insert,
+            params![2, "Cervicalgie (exemple)", r#"{"keywords":[]}"#],
+        )
+        .unwrap();
+        conn.execute(insert, params![3, "Mon dos", r#"{"keywords":["dos"]}"#])
+            .unwrap();
+        conn.execute(insert, params![4, "Cervicalgie", "illisible"])
+            .unwrap();
+
+        run_until(&mut conn, 17).unwrap();
+
+        let body = |id: i64| -> String {
+            conn.query_row(
+                "SELECT body FROM consultation_templates WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let json: serde_json::Value = serde_json::from_str(&body(1)).unwrap();
+        assert_eq!(json["futur"], 42, "champ inconnu conservé");
+        let lomb: TemplateBody = serde_json::from_str(&body(1)).unwrap();
+        assert_eq!(
+            lomb.keywords[..2],
+            ["mon mot", "Lomb"],
+            "rien retiré ni réordonné"
+        );
+        assert!(!lomb.keywords.iter().any(|k| k == "lomb"), "pas de doublon");
+        assert!(lomb.keywords.iter().any(|k| k == "sciat"));
+        let cerv: TemplateBody = serde_json::from_str(&body(2)).unwrap();
+        assert_eq!(cerv.keywords, ["cervic", "ncb", "trapezalgie"]);
+        assert_eq!(body(3), r#"{"keywords":["dos"]}"#);
+        assert_eq!(body(4), "illisible");
     }
 }
