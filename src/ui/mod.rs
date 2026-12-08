@@ -28,6 +28,7 @@ pub mod profile_view;
 pub mod questionnaire_dialog;
 pub mod questionnaires_card;
 pub mod reveal;
+pub mod scroll_into_view;
 pub mod send_invoice;
 pub mod settings_view;
 pub mod sidebar;

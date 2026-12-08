@@ -1096,11 +1096,19 @@ impl Osteo {
             Message::Editor(message) => {
                 // Fin de l'édition : on enregistre tout de suite.
                 let save_now = matches!(message, EditorMessage::EndEdit);
+                // L'alerte de drapeau rouge : on amène aussi la carte à l'écran.
+                let reveal = matches!(message, EditorMessage::RevealRedFlags);
                 if let Some(editor) = &mut self.editor {
                     editor.update(message);
                 }
                 if save_now {
                     self.save_editor();
+                }
+                if reveal {
+                    return ui::scroll_into_view::reveal(
+                        ui::patient_view::PAGE_ID,
+                        ui::flags_card::CARD_ID,
+                    );
                 }
             }
             Message::Autosave => self.save_editor(),
@@ -4802,8 +4810,8 @@ mod tests {
         flag(&mut app, EditorMessage::PsyNothing(FlagColor::Noir));
         assert_eq!(editor_of(&app).flags().examined(), 3);
 
-        flag(&mut app, EditorMessage::LogPsyFlags);
-        flag(&mut app, EditorMessage::LogPsyFlags);
+        flag(&mut app, EditorMessage::LogFlags);
+        flag(&mut app, EditorMessage::LogFlags);
         let _ = app.update(Message::Autosave);
 
         let c = &stored(&app)[0];
@@ -5584,7 +5592,7 @@ mod tests {
     fn consigner_deux_fois_une_seule_ligne() {
         use crate::model::template::Answer::*;
         let mut app = with_flags();
-        // Rien tant qu'il reste des points à vérifier.
+        // Des points à vérifier : seule la ligne psychosociale est écrite.
         let _ = app.update(Message::Editor(EditorMessage::LogFlags));
         let anamnesis = |app: &Osteo| {
             app.editor
@@ -5594,7 +5602,11 @@ mod tests {
                 .text(TextField::Anamnesis)
                 .to_string()
         };
-        assert_eq!(anamnesis(&app), "Début : …");
+        assert_eq!(
+            anamnesis(&app),
+            "Début : …\n\nDrapeaux psychosociaux — orange : non examiné ; jaune : non examiné ; \
+             bleu : non examiné ; noir : non examiné."
+        );
 
         answer(&mut app, 0, No);
         answer(&mut app, 1, No);
@@ -5603,8 +5615,83 @@ mod tests {
         let _ = app.update(Message::Editor(EditorMessage::LogFlags));
         let text = anamnesis(&app);
         assert_eq!(text.matches("Drapeaux rouges recherchés").count(), 1);
-        assert!(text.starts_with("Début : …\n\nDrapeaux rouges recherchés (2) le "));
-        assert!(text.ends_with(": présents — Fièvre. Avis médical avant de traiter."));
+        assert_eq!(text.matches("Drapeaux psychosociaux").count(), 1);
+        assert!(text.contains("\n\nDrapeaux rouges recherchés (2) le "));
+        assert!(text.contains(": présents — Fièvre. Avis médical avant de traiter."));
+    }
+
+    // ── Drapeaux rouges dans la carte « Drapeaux » (spec 011) ──
+
+    fn alert_of(app: &Osteo) -> Option<crate::model::template::Verdict> {
+        let editor = editor_of(app);
+        crate::model::template::red_alert(editor.applied_template(), editor.flags())
+    }
+
+    #[test]
+    fn alerte_drapeau_rouge_et_groupe_rouge() {
+        use crate::model::template::{Answer::*, Verdict};
+        let mut app = with_flags();
+        // Rien de présent : pas d'alerte, rouge non examiné.
+        assert_eq!(alert_of(&app), None);
+        assert!(!editor_of(&app).red_examined());
+        answer(&mut app, 1, Yes);
+        assert_eq!(alert_of(&app), Some(Verdict::Medical));
+        answer(&mut app, 0, Yes);
+        assert_eq!(alert_of(&app), Some(Verdict::Urgent));
+        // L'alerte déplie le groupe Rouge (replié par défaut).
+        assert!(!editor_of(&app).group_open("rouge"));
+        let _ = app.update(Message::Editor(EditorMessage::RevealRedFlags));
+        assert!(editor_of(&app).group_open("rouge"));
+        // Un second clic ne le replie pas.
+        let _ = app.update(Message::Editor(EditorMessage::RevealRedFlags));
+        assert!(editor_of(&app).group_open("rouge"));
+        // Tout à « Non » : plus d'alerte, et le rouge compte comme examiné.
+        answer(&mut app, 0, Yes);
+        answer(&mut app, 0, No);
+        answer(&mut app, 1, No);
+        assert_eq!(alert_of(&app), None);
+        assert!(editor_of(&app).red_examined());
+        assert_eq!(editor_of(&app).colors_examined(), 1);
+    }
+
+    #[test]
+    fn signe_general_garde_apres_application_du_modele() {
+        use crate::model::template::{Answer::*, Verdict};
+        let mut app = app();
+        let id = add_lombalgie(&mut app);
+        let _ = app.update(Message::NewConsultation);
+        set_reason(&mut app, "Lumbago");
+        let _ = app.update(Message::Editor(EditorMessage::PsyFlag(
+            "rouge.cancer",
+            true,
+        )));
+        assert_eq!(alert_of(&app), Some(Verdict::Medical));
+        let _ = app.update(Message::Editor(EditorMessage::ApplyTemplate(id)));
+        // La coche reste, et l'alerte avec elle, même modèle tout à « Non ».
+        assert!(editor_of(&app).flags().red.contains("rouge.cancer"));
+        answer(&mut app, 0, No);
+        answer(&mut app, 1, No);
+        assert_eq!(alert_of(&app), Some(Verdict::Medical));
+        let _ = app.update(Message::Editor(EditorMessage::LogFlags));
+        let anamnesis = editor_of(&app).text(TextField::Anamnesis);
+        assert!(
+            anamnesis.contains(": présents — Antécédent de cancer. Avis médical avant de traiter.")
+        );
+    }
+
+    #[test]
+    fn liste_generale_consignee_sans_modele() {
+        let mut app = app();
+        let _ = app.update(Message::NewConsultation);
+        let _ = app.update(Message::Editor(EditorMessage::RedNothing));
+        let _ = app.update(Message::Editor(EditorMessage::LogFlags));
+        let _ = app.update(Message::Editor(EditorMessage::LogFlags));
+        let anamnesis = editor_of(&app).text(TextField::Anamnesis);
+        let today = Local::now().date_naive().format("%d/%m/%Y");
+        assert_eq!(anamnesis.matches("Drapeaux rouges recherchés").count(), 1);
+        assert!(anamnesis.starts_with(&format!(
+            "Drapeaux rouges recherchés (5) le {today} : aucun.\n\nDrapeaux psychosociaux"
+        )));
     }
 
     #[test]

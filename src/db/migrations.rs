@@ -417,7 +417,45 @@ pub(super) const MIGRATIONS: &[Migration] = &[
     Sql("
     ALTER TABLE consultations ADD COLUMN clinical_tests TEXT;  -- JSON : ClinicalExam
     "),
+    // 16 — Listes de drapeaux rouges complétées pour les modèles d'exemple
+    // « Lombalgie » et « Cervicalgie » déjà installés (spec 011).
+    Code(example_red_flags),
 ];
+
+/// Migration 16 : les modèles nommés comme un exemple (« Lombalgie »,
+/// « Cervicalgie », éventuellement suivis de « (exemple) ») reçoivent les
+/// drapeaux rouges actuels de l'exemple. Seule la liste des drapeaux est
+/// remplacée : mots-clés, textes, questionnaires, régions et activation
+/// restent ceux du praticien. Les consultations gardent leur copie.
+/// Un contenu illisible est laissé tel quel.
+fn example_red_flags(conn: &Connection) -> Result<()> {
+    let rows: Vec<(i64, String, String)> = conn
+        .prepare("SELECT id, name, body FROM consultation_templates")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, name, body) in rows {
+        let Some(flags) = crate::model::template_examples::example_flags(&name) else {
+            continue;
+        };
+        // Un `Value` (JSON générique) plutôt qu'un `TemplateBody` : un champ
+        // inconnu de cette version est conservé.
+        let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&body) else {
+            continue;
+        };
+        let Some(object) = json.as_object_mut() else {
+            continue;
+        };
+        object.insert(
+            "flags".into(),
+            serde_json::to_value(flags).expect("RedFlag se sérialise toujours"),
+        );
+        conn.execute(
+            "UPDATE consultation_templates SET body = ?1 WHERE id = ?2",
+            params![json.to_string(), id],
+        )?;
+    }
+    Ok(())
+}
 
 /// Schéma de la migration 5 (les données sont reprises par le code).
 const SCHEMA_5: &str = "
@@ -760,10 +798,10 @@ mod tests {
     /// Les options du profil vivent dans son JSON et n'en ajoutent aucune ;
     /// les modèles de consultation ont ajouté la 12, les drapeaux
     /// psychosociaux et questionnaires la 13, les fiches patient la 14,
-    /// les tests cliniques la 15.
+    /// les tests cliniques la 15, les drapeaux rouges des exemples la 16.
     #[test]
     fn aucune_migration_ajoutee() {
-        assert_eq!(current_version(), 15);
+        assert_eq!(current_version(), 16);
     }
 
     #[test]
@@ -1395,5 +1433,88 @@ mod tests {
             (reason.as_str(), exam.as_str(), tests),
             ("Lombalgie", "Lasègue négatif", None)
         );
+    }
+
+    #[test]
+    fn migration_16_drapeaux_des_exemples() {
+        use crate::model::template::{AppliedTemplate, RedFlag, TemplateBody};
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        run_until(&mut conn, 15).unwrap();
+        // Un « Lombalgie » activé, aux mots-clés retouchés, avec l'ancienne
+        // liste de 8 drapeaux ; un exemple renommé « (exemple) » ; un modèle
+        // du praticien ; un contenu illisible.
+        let old = TemplateBody {
+            keywords: vec!["lumbago".into(), "mon mot".into()],
+            flags: vec![RedFlag::new("Ancien drapeau", crate::model::template::Level::Medical); 8],
+            regions: vec!["lombaire".into()],
+            ..Default::default()
+        };
+        let old_json = serde_json::to_string(&old).unwrap();
+        let mine = r#"{"keywords":["dos"],"flags":[{"label":"Le mien","level":"urgent"}]}"#;
+        let applied = AppliedTemplate {
+            name: "Lombalgie".into(),
+            flags: old.flags.clone(),
+            answers: vec![Default::default(); 8],
+            ..Default::default()
+        };
+        conn.execute_batch(
+            "INSERT INTO practitioners (id, family_name, profile, created_at, is_admin)
+                 VALUES (1, 'Praticien', '{}', '', 1);
+             INSERT INTO patients (id, family_name, birth_date, created_at)
+                 VALUES (1, 'Patient', '1990-01-01', '2026-01-01');",
+        )
+        .unwrap();
+        let insert = "INSERT INTO consultation_templates
+                          (id, practitioner_id, name, active, is_example, body, updated_at)
+                      VALUES (?1, 1, ?2, ?3, 0, ?4, '2026-11-01 10:00:00')";
+        conn.execute(insert, params![1, "Lombalgie", 1, old_json])
+            .unwrap();
+        conn.execute(insert, params![2, "Cervicalgie (exemple)", 0, old_json])
+            .unwrap();
+        conn.execute(insert, params![3, "Mon dos", 1, mine])
+            .unwrap();
+        conn.execute(insert, params![4, "Cervicalgie", 0, "illisible"])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO consultations (id, patient_id, date, kind, status, reason, applied_template)
+                 VALUES (1, 1, '2026-11-27 10:00:00', 'normal', 'closed', 'Lombalgie', ?1)",
+            [applied.to_json()],
+        )
+        .unwrap();
+
+        run(&mut conn).unwrap();
+
+        let body = |id: i64| -> (String, bool, String) {
+            conn.query_row(
+                "SELECT body, active, updated_at FROM consultation_templates WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+        };
+        let examples = crate::model::template_examples::examples();
+        let (json, active, updated) = body(1);
+        let lombalgie: TemplateBody = serde_json::from_str(&json).unwrap();
+        assert_eq!(lombalgie.flags, examples[0].body.flags);
+        assert_eq!(lombalgie.flags.len(), 16);
+        assert_eq!(lombalgie.keywords, old.keywords);
+        assert_eq!(lombalgie.regions, old.regions);
+        assert!(active);
+        assert_eq!(updated, "2026-11-01 10:00:00");
+        let cervicalgie: TemplateBody = serde_json::from_str(&body(2).0).unwrap();
+        assert_eq!(cervicalgie.flags, examples[1].body.flags);
+        // Les autres ne bougent pas.
+        assert_eq!(body(3).0, mine);
+        assert_eq!(body(4).0, "illisible");
+        // La consultation garde sa copie de 8 drapeaux.
+        let kept: String = conn
+            .query_row(
+                "SELECT applied_template FROM consultations WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(AppliedTemplate::from_json(&kept).unwrap().flags.len(), 8);
     }
 }

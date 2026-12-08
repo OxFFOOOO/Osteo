@@ -396,6 +396,22 @@ pub fn secondary_button(c: &'static Colors) -> impl Fn(&Theme, button::Status) -
     }
 }
 
+/// Bande cliquable d'un fond teinté (alerte de drapeau rouge), sans bordure.
+pub fn tinted_button(
+    c: &'static Colors,
+    background: Color,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| button::Style {
+        background: Some(background.into()),
+        text_color: c.text,
+        border: Border::default()
+            .rounded(c.shape.radius_small.min(6.0))
+            .width(if is_hovered(status) { 1.0 } else { 0.0 })
+            .color(c.input_border),
+        ..Default::default()
+    }
+}
+
 /// Bouton d'un groupe à choix unique.
 pub fn choice(
     c: &'static Colors,

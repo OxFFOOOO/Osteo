@@ -11,7 +11,10 @@
 
 use std::collections::BTreeSet;
 
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
+
+use super::template;
 
 /// Les quatre couleurs psychosociales. Le rouge est à part (voir
 /// `RED_SIGNS`) : il relève de la sécurité, pas du pronostic.
@@ -275,6 +278,29 @@ pub const RED_CODE: &str = "rouge";
 
 pub const RED_HINT: &str = "Si un signe est présent : ne pas traiter et réorienter.";
 
+/// Les libellés des signes rouges généraux cochés, dans l'ordre de la liste.
+pub fn checked_red_labels(review: &FlagReview) -> impl Iterator<Item = &'static str> + '_ {
+    RED_SIGNS
+        .iter()
+        .filter(|s| review.red.contains(s.code))
+        .map(|s| s.label)
+}
+
+/// La ligne à consigner pour la liste rouge générale (sans modèle à
+/// drapeaux), ou `None` tant qu'elle n'est pas examinée.
+pub fn general_log_line(review: &FlagReview, date: NaiveDate) -> Option<String> {
+    if review.red_state() == ColorState::Unexamined {
+        return None;
+    }
+    let present: Vec<&str> = checked_red_labels(review).collect();
+    Some(template::red_line(
+        RED_SIGNS.len(),
+        date,
+        &present,
+        template::red_alert(None, review),
+    ))
+}
+
 /// Le signe psychosocial de ce code, s'il existe.
 pub fn sign_by_code(code: &str) -> Option<&'static FlagSign> {
     SIGNS.iter().find(|s| s.code == code)
@@ -458,6 +484,25 @@ mod tests {
         // Le JSON reste lisible par les versions précédentes.
         let back = FlagReview::from_json(&r.to_json()).unwrap();
         assert_eq!(back, r);
+    }
+
+    #[test]
+    fn ligne_rouge_generale() {
+        let jour = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+        let mut r = FlagReview::default();
+        assert_eq!(general_log_line(&r, jour), None);
+        r.set_red_nothing(true);
+        assert_eq!(
+            general_log_line(&r, jour).unwrap(),
+            "Drapeaux rouges recherchés (5) le 02/12/2026 : aucun."
+        );
+        r.toggle("rouge.cancer", true);
+        r.toggle("rouge.poids", true);
+        assert_eq!(
+            general_log_line(&r, jour).unwrap(),
+            "Drapeaux rouges recherchés (5) le 02/12/2026 : présents — \
+             Perte de poids inexpliquée ; Antécédent de cancer. Avis médical avant de traiter."
+        );
     }
 
     #[test]

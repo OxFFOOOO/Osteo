@@ -21,6 +21,7 @@ use chrono::{Local, NaiveDate, NaiveDateTime, Timelike};
 use serde::{Deserialize, Serialize};
 
 use super::consultation::{Consultation, TextField};
+use super::flags::{self, FlagReview};
 use super::questionnaire;
 use super::text::fold;
 
@@ -500,34 +501,69 @@ pub fn steps(flags: &[RedFlag], answers: &[Answer]) -> [StepState; 3] {
     }
 }
 
-/// La ligne à consigner dans l'anamnèse, ou `None` tant que la conduite à
-/// tenir n'est pas connue.
-pub fn log_line(applied: &AppliedTemplate, date: NaiveDate) -> Option<String> {
-    let verdict = verdict(&applied.flags, &applied.answers);
-    if let Verdict::Pending(_) = verdict {
+/// Le modèle appliqué, s'il a des drapeaux rouges (ils remplacent alors la
+/// liste rouge générale).
+pub fn with_flags(applied: Option<&AppliedTemplate>) -> Option<&AppliedTemplate> {
+    applied.filter(|t| !t.flags.is_empty())
+}
+
+/// L'alerte à afficher en haut de la consultation : `Urgent` ou `Medical`
+/// dès qu'un drapeau rouge est présent, `None` sinon.
+///
+/// Un « Oui » aux drapeaux du modèle donne son niveau. Un signe de la liste
+/// générale coché (avant ou sans modèle) n'a pas de niveau : il compte comme
+/// un avis médical (« ne pas traiter et réorienter »).
+pub fn red_alert(applied: Option<&AppliedTemplate>, review: &FlagReview) -> Option<Verdict> {
+    let from_template = with_flags(applied).map(|t| verdict(&t.flags, &t.answers));
+    match from_template {
+        Some(Verdict::Urgent) => Some(Verdict::Urgent),
+        Some(Verdict::Medical) => Some(Verdict::Medical),
+        _ if !review.red.is_empty() => Some(Verdict::Medical),
+        _ => None,
+    }
+}
+
+/// La ligne rouge consignée, commune au modèle et à la liste générale :
+/// « Drapeaux rouges recherchés (n) le JJ/MM/AAAA : aucun. » ou
+/// « … : présents — A ; B. Conduite à tenir. »
+pub fn red_line(count: usize, date: NaiveDate, present: &[&str], alert: Option<Verdict>) -> String {
+    let start = format!("{LOG_PREFIX}{count}) le {} :", date.format("%d/%m/%Y"));
+    match alert {
+        Some(verdict) if !present.is_empty() => format!(
+            "{start} présents — {}. {}.",
+            present.join(" ; "),
+            verdict.title()
+        ),
+        _ => format!("{start} aucun."),
+    }
+}
+
+/// La ligne à consigner pour les drapeaux du modèle, ou `None` tant que la
+/// conduite à tenir n'est pas connue. Les signes de la liste générale
+/// cochés s'ajoutent aux signes présents.
+pub fn red_log_line(
+    applied: &AppliedTemplate,
+    review: &FlagReview,
+    date: NaiveDate,
+) -> Option<String> {
+    if let Verdict::Pending(_) = verdict(&applied.flags, &applied.answers) {
         return None;
     }
-    let present: Vec<&str> = applied
+    let mut present: Vec<&str> = applied
         .flags
         .iter()
         .enumerate()
         .filter(|&(i, _)| answer_at(&applied.answers, i) == Answer::Yes)
         .map(|(_, f)| f.label.trim())
         .collect();
-    let start = format!(
-        "{LOG_PREFIX}{}) le {} :",
+    // `Extend` ne raccourcit pas `'static` tout seul : on le fait à la main.
+    present.extend(flags::checked_red_labels(review).map(|l| -> &str { l }));
+    Some(red_line(
         applied.flags.len(),
-        date.format("%d/%m/%Y")
-    );
-    Some(if present.is_empty() {
-        format!("{start} aucun.")
-    } else {
-        format!(
-            "{start} présents — {}. {}.",
-            present.join(" ; "),
-            verdict.title()
-        )
-    })
+        date,
+        &present,
+        red_alert(Some(applied), review),
+    ))
 }
 
 /// Le texte (anamnèse, examen…) avec la ligne consignée : elle remplace la
@@ -665,20 +701,67 @@ mod tests {
     #[test]
     fn ligne_consignee() {
         use Answer::{No, Unknown, Yes};
-        assert_eq!(log_line(&trace(&[No, Unknown, No]), jour()), None);
+        let r = FlagReview::default();
+        assert_eq!(red_log_line(&trace(&[No, Unknown, No]), &r, jour()), None);
         assert_eq!(
-            log_line(&trace(&[No, No, No]), jour()).unwrap(),
+            red_log_line(&trace(&[No, No, No]), &r, jour()).unwrap(),
             "Drapeaux rouges recherchés (3) le 02/12/2026 : aucun."
         );
         assert_eq!(
-            log_line(&trace(&[No, Yes, Yes]), jour()).unwrap(),
+            red_log_line(&trace(&[No, Yes, Yes]), &r, jour()).unwrap(),
             "Drapeaux rouges recherchés (3) le 02/12/2026 : présents — Fièvre ; \
              Antécédent de cancer. Avis médical avant de traiter."
         );
         assert_eq!(
-            log_line(&trace(&[Yes, Unknown, Unknown]), jour()).unwrap(),
+            red_log_line(&trace(&[Yes, Unknown, Unknown]), &r, jour()).unwrap(),
             "Drapeaux rouges recherchés (3) le 02/12/2026 : présents — Queue de cheval. \
              Orientation en urgence."
+        );
+    }
+
+    #[test]
+    fn ligne_consignee_avec_signe_general() {
+        use Answer::No;
+        let mut r = FlagReview::default();
+        r.toggle("rouge.cancer", true);
+        assert_eq!(
+            red_log_line(&trace(&[No, No, No]), &r, jour()).unwrap(),
+            "Drapeaux rouges recherchés (3) le 02/12/2026 : présents — Antécédent de cancer. \
+             Avis médical avant de traiter."
+        );
+    }
+
+    // ── Alerte ──
+
+    #[test]
+    fn alerte_selon_modele_et_liste_generale() {
+        use Answer::{No, Unknown, Yes};
+        let vide = FlagReview::default();
+        let mut cochee = FlagReview::default();
+        cochee.toggle("rouge.poids", true);
+        // Sans modèle : seule une coche générale alerte.
+        assert_eq!(red_alert(None, &vide), None);
+        assert_eq!(red_alert(None, &cochee), Some(Verdict::Medical));
+        // Modèle sans drapeaux : comme sans modèle.
+        let sans = AppliedTemplate::default();
+        assert_eq!(red_alert(Some(&sans), &vide), None);
+        assert_eq!(red_alert(Some(&sans), &cochee), Some(Verdict::Medical));
+        // Modèle : en attente ou tout à « Non » → pas d'alerte.
+        assert_eq!(red_alert(Some(&trace(&[Unknown, No, No])), &vide), None);
+        assert_eq!(red_alert(Some(&trace(&[No, No, No])), &vide), None);
+        // Un « Oui » donne son niveau ; l'urgence l'emporte.
+        assert_eq!(
+            red_alert(Some(&trace(&[No, Yes, Unknown])), &vide),
+            Some(Verdict::Medical)
+        );
+        assert_eq!(
+            red_alert(Some(&trace(&[Yes, Unknown, Unknown])), &cochee),
+            Some(Verdict::Urgent)
+        );
+        // Modèle tout à « Non » mais coche générale → avis médical.
+        assert_eq!(
+            red_alert(Some(&trace(&[No, No, No])), &cochee),
+            Some(Verdict::Medical)
         );
     }
 

@@ -25,9 +25,7 @@ use crate::model::clinical::{
 use crate::model::consultation::{Consultation, Kind, Status, TextField};
 use crate::model::flags::{self, FlagColor, FlagReview};
 use crate::model::questionnaire::{self, Category, PreviousResult, QuestionnaireResult};
-use crate::model::template::{
-    self, Answer, Level, STEPS, StepState, Suggestion, Template, Verdict,
-};
+use crate::model::template::{self, Answer, Suggestion, Template};
 use crate::theme::{BOLD, Colors, SEMIBOLD};
 use crate::ui::text_area;
 
@@ -61,12 +59,12 @@ pub enum EditorMessage {
     /// Réponse au drapeau rouge n° `.0` (cliquer la réponse déjà choisie
     /// revient à « sans réponse »).
     Answer(usize, Answer),
-    /// Écrire le résultat des drapeaux rouges dans l'anamnèse.
+    /// Écrire dans l'anamnèse les drapeaux rouges (s'ils sont tous
+    /// vérifiés) et psychosociaux.
     LogFlags,
-    ToggleFlagsPanel,
-    /// Déplie le panneau des drapeaux rouges du modèle (depuis la carte
-    /// « Drapeaux »).
-    ShowRedFlags,
+    /// Déplie le groupe Rouge de la carte « Drapeaux » et l'amène à l'écran
+    /// (depuis l'alerte en haut de la consultation).
+    RevealRedFlags,
     /// Coche ou décoche un drapeau de la carte « Drapeaux » (psychosocial
     /// ou rouge général), par son code.
     PsyFlag(&'static str, bool),
@@ -77,8 +75,6 @@ pub enum EditorMessage {
     /// Déplie ou replie un groupe de la carte (code de couleur ou
     /// « rouge »). Affichage seulement, jamais enregistré.
     PsyGroup(&'static str),
-    /// Écrire le bilan des drapeaux psychosociaux dans l'anamnèse.
-    LogPsyFlags,
     QuestionnaireTab(QuestionnaireTab),
     QuestionnaireFilter(Option<Category>),
     /// « Remplir » : l'application ouvre la fenêtre de saisie.
@@ -194,8 +190,6 @@ pub struct ConsultationEditor {
     /// Message bref après l'application d'un modèle (« Aucun champ vide à
     /// remplir »), effacé à l'action suivante.
     notice: Option<&'static str>,
-    /// Le panneau des drapeaux rouges est déplié.
-    flags_open: bool,
     /// Groupes de la carte « Drapeaux » ouverts ou fermés à la main (sinon,
     /// règle par défaut : voir `group_open`).
     groups_open: HashMap<&'static str, bool>,
@@ -249,7 +243,6 @@ impl ConsultationEditor {
             last_field: None,
             ignored: HashSet::new(),
             notice: None,
-            flags_open: true,
             groups_open: HashMap::new(),
             groups_motion: HashMap::new(),
             motion_now: std::time::Instant::now(),
@@ -617,6 +610,24 @@ impl ConsultationEditor {
         self.groups_open.get(key).copied().unwrap_or(false)
     }
 
+    /// Déplie ou replie le groupe `key`, avec animation si elle est active.
+    fn set_group(&mut self, key: &'static str, open: bool) {
+        let was = self.group_open(key);
+        self.groups_open.insert(key, open);
+        if self.animated && was != open {
+            let now = self.motion_now;
+            self.groups_motion
+                .entry(key)
+                .or_insert_with(|| super::motion::Tween::new(if was { 1.0 } else { 0.0 }))
+                .go(if open { 1.0 } else { 0.0 }, now, super::motion::NORMAL);
+        }
+    }
+
+    /// Déplie le groupe `key` (sans effet s'il l'est déjà).
+    pub fn open_group(&mut self, key: &'static str) {
+        self.set_group(key, true);
+    }
+
     /// L'instant affiché et le réglage des animations (par l'application).
     pub fn set_motion(&mut self, now: std::time::Instant, animated: bool) {
         self.motion_now = now;
@@ -640,10 +651,10 @@ impl ConsultationEditor {
         self.groups_motion.values().any(|t| t.is_animating(now))
     }
 
-    /// Le rouge est-il examiné ? Par le panneau du modèle (toutes les
-    /// réponses données) s'il y en a un, sinon par la liste générale.
+    /// Le rouge est-il examiné ? Par les drapeaux du modèle (toutes les
+    /// réponses données) s'il y en a, sinon par la liste générale.
     pub fn red_examined(&self) -> bool {
-        match self.applied_template().filter(|t| !t.flags.is_empty()) {
+        match template::with_flags(self.applied_template()) {
             Some(t) => !matches!(
                 template::verdict(&t.flags, &t.answers),
                 template::Verdict::Pending(_)
@@ -655,15 +666,6 @@ impl ConsultationEditor {
     /// Les couleurs examinées, rouge compris (0 à 5).
     pub fn colors_examined(&self) -> usize {
         self.consultation.flags.examined() + usize::from(self.red_examined())
-    }
-
-    /// Un modèle à drapeaux rouges est appliqué (son panneau remplace la
-    /// liste rouge générale).
-    pub fn has_red_flags_panel(&self) -> bool {
-        self.consultation
-            .template
-            .as_ref()
-            .is_some_and(|t| !t.flags.is_empty())
     }
 
     /// Remplace (ou ajoute) dans `field` la ligne commençant par `prefix`.
@@ -778,18 +780,20 @@ impl ConsultationEditor {
         self.dirty = true;
     }
 
-    /// Écrit (ou remplace) dans l'anamnèse la ligne qui résume les drapeaux
-    /// rouges. Rien tant que la conduite à tenir n'est pas connue.
+    /// « Consigner dans l'anamnèse » : écrit (ou remplace) la ligne des
+    /// drapeaux rouges, si leur examen est terminé, puis celle des drapeaux
+    /// psychosociaux.
     fn log_flags(&mut self, date: NaiveDate) {
-        let Some(line) = self
-            .consultation
-            .template
-            .as_ref()
-            .and_then(|t| template::log_line(t, date))
-        else {
-            return;
+        let review = &self.consultation.flags;
+        let red = match template::with_flags(self.consultation.template.as_ref()) {
+            Some(t) => template::red_log_line(t, review, date),
+            None => flags::general_log_line(review, date),
         };
-        self.write_log(TextField::Anamnesis, template::LOG_PREFIX, &line);
+        let psy = flags::log_line(review);
+        if let Some(line) = red {
+            self.write_log(TextField::Anamnesis, template::LOG_PREFIX, &line);
+        }
+        self.write_log(TextField::Anamnesis, flags::LOG_PREFIX, &psy);
     }
 
     /// Le modèle appliqué à la consultation, s'il y en a un.
@@ -851,8 +855,7 @@ impl ConsultationEditor {
                 }
             }
             EditorMessage::LogFlags if !closed => self.log_flags(Local::now().date_naive()),
-            EditorMessage::ToggleFlagsPanel => self.flags_open = !self.flags_open,
-            EditorMessage::ShowRedFlags => self.flags_open = true,
+            EditorMessage::RevealRedFlags => self.open_group("rouge"),
             EditorMessage::PsyFlag(code, on) if !closed => {
                 self.consultation.flags.toggle(code, on);
                 self.dirty = true;
@@ -869,18 +872,7 @@ impl ConsultationEditor {
             }
             EditorMessage::PsyGroup(key) => {
                 let open = self.group_open(key);
-                self.groups_open.insert(key, !open);
-                if self.animated {
-                    let now = self.motion_now;
-                    self.groups_motion
-                        .entry(key)
-                        .or_insert_with(|| super::motion::Tween::new(if open { 1.0 } else { 0.0 }))
-                        .go(if open { 0.0 } else { 1.0 }, now, super::motion::NORMAL);
-                }
-            }
-            EditorMessage::LogPsyFlags if !closed => {
-                let line = flags::log_line(&self.consultation.flags);
-                self.write_log(TextField::Anamnesis, flags::LOG_PREFIX, &line);
+                self.set_group(key, !open);
             }
             EditorMessage::QuestionnaireTab(tab) => self.tab = tab,
             EditorMessage::QuestionnaireFilter(filter) => self.filter = filter,
@@ -989,7 +981,6 @@ impl ConsultationEditor {
             | EditorMessage::PsyFlag(..)
             | EditorMessage::PsyNothing(_)
             | EditorMessage::RedNothing
-            | EditorMessage::LogPsyFlags
             | EditorMessage::OpenQuestionnaire(_)
             | EditorMessage::LogQuestionnaires => {}
             // Les gardes `if !closed` ci-dessus laissent passer ces cas.
@@ -1091,8 +1082,8 @@ pub fn view<'a>(
     if let Some(banner) = template_banner(c, editor, suggestions, closed) {
         top = top.push(banner);
     }
-    if let Some(panel) = flags_panel(c, editor, closed) {
-        top = top.push(panel);
+    if let Some(alert) = red_alert_banner(c, editor) {
+        top = top.push(alert);
     }
     let mut body = Column::new().spacing(18);
     for fs in rows {
@@ -1120,11 +1111,12 @@ pub fn view<'a>(
         body = body.push(Column::with_children(rows).spacing(16));
     }
 
-    // Les cartes « Drapeaux » et « Questionnaires » : à droite des champs
-    // si la place le permet, sinon dessous.
+    // Les cartes « Drapeaux » (en premier : on les vérifie avant de
+    // traiter), « Tests cliniques » et « Questionnaires » : à droite des
+    // champs si la place le permet, sinon dessous.
     let cards = column![
-        super::tests_card::view(c, editor, closed),
         super::flags_card::view(c, editor, closed),
+        super::tests_card::view(c, editor, closed),
         super::questionnaires_card::view(c, editor, closed),
     ]
     .spacing(16);
@@ -1213,204 +1205,34 @@ fn template_banner<'a>(
     )
 }
 
-/// Couleurs (texte, fond) d'un niveau de drapeau ou d'une conduite à tenir.
-fn verdict_colors(c: &'static Colors, verdict: Verdict) -> (iced::Color, iced::Color) {
-    match verdict {
-        Verdict::Urgent => (c.danger, c.danger_soft),
-        Verdict::Medical => (c.warning, c.warning_soft),
-        Verdict::Clear => (c.accent_text, c.accent_soft),
-        Verdict::Pending(_) => (c.muted, c.chip),
-    }
-}
-
-fn level_colors(c: &'static Colors, level: Level) -> (iced::Color, iced::Color) {
-    match level {
-        Level::Urgent => (c.danger, c.danger_soft),
-        Level::Medical => (c.warning, c.warning_soft),
-    }
-}
-
-/// Le panneau « Drapeaux rouges » du modèle appliqué : les signes par
-/// niveau, l'arbre de décision et la conduite à tenir. Absent si le modèle
-/// n'a pas de drapeaux. Placé sous le motif (et non à droite) : il reste
-/// lisible dans une fenêtre étroite et se lit avant de traiter.
-fn flags_panel<'a>(
+/// L'alerte en haut de la consultation, seulement si un drapeau rouge est
+/// présent : elle se voit sans défiler, même quand la carte « Drapeaux » est
+/// sous les champs. Un clic amène le groupe Rouge à l'écran.
+fn red_alert_banner<'a>(
     c: &'static Colors,
     editor: &'a ConsultationEditor,
-    closed: bool,
 ) -> Option<Element<'a, EditorMessage>> {
-    let applied = editor.consultation.template.as_ref()?;
-    if applied.flags.is_empty() {
-        return None;
-    }
-    let verdict = template::verdict(&applied.flags, &applied.answers);
-    let checked = applied
-        .answers
-        .iter()
-        .filter(|a| **a != Answer::Unknown)
-        .count();
-    let (verdict_fg, verdict_bg) = verdict_colors(c, verdict);
-
-    let mut header = row![
+    let verdict = template::red_alert(editor.applied_template(), editor.flags())?;
+    let (fg, bg) = super::flags_card::verdict_colors(c, verdict);
+    Some(
         button(
-            text(if editor.flags_open {
-                "▾ Drapeaux rouges"
-            } else {
-                "▸ Drapeaux rouges"
-            })
-            .font(SEMIBOLD)
-            .color(c.text),
-        )
-        .padding(0)
-        .style(style::tab(c, true))
-        .on_press(EditorMessage::ToggleFlagsPanel),
-        text(format!("{checked} / {} vérifiés", applied.flags.len()))
-            .size(13)
-            .color(c.muted),
-        space::horizontal(),
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center);
-    if !editor.flags_open {
-        // Replié : la conduite à tenir reste visible.
-        header = header.push(
-            container(
-                text(verdict.title())
-                    .size(12)
-                    .font(SEMIBOLD)
-                    .color(verdict_fg),
-            )
-            .padding([3, 8])
-            .style(style::tag(c, verdict_bg)),
-        );
-        return Some(panel_frame(c, header.into()));
-    }
-
-    let mut panel = Column::new().spacing(14).push(header);
-    for level in Level::ALL {
-        let (fg, bg) = level_colors(c, level);
-        let mut group = Column::new().spacing(6).push(
             row![
-                container(text(level.label()).size(12).font(SEMIBOLD).color(fg))
-                    .padding([2, 8])
-                    .style(style::tag(c, bg)),
-                text(level.hint()).size(12).color(c.muted),
+                text("●").size(13).color(fg),
+                text(format!("Drapeau rouge présent — {}", verdict.title()))
+                    .font(SEMIBOLD)
+                    .color(fg)
+                    .width(Length::Fill),
+                text("Voir ▸").size(13).font(SEMIBOLD).color(fg),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
-        );
-        let mut any = false;
-        for (i, flag) in applied.flags.iter().enumerate() {
-            if flag.level != level {
-                continue;
-            }
-            any = true;
-            let answer = applied.answers.get(i).copied().unwrap_or_default();
-            let no = button(text("Non").size(13))
-                .padding([3, 12])
-                .style(style::choice(c, answer == Answer::No))
-                .on_press_maybe((!closed).then_some(EditorMessage::Answer(i, Answer::No)));
-            let yes = button(text("Oui").size(13))
-                .padding([3, 12])
-                .on_press_maybe((!closed).then_some(EditorMessage::Answer(i, Answer::Yes)));
-            let yes = if answer == Answer::Yes {
-                yes.style(style::alert_button(c, true))
-            } else {
-                yes.style(style::choice(c, false))
-            };
-            group = group.push(
-                row![
-                    text(flag.label.clone())
-                        .size(13)
-                        .color(c.text)
-                        .width(Length::Fill),
-                    no,
-                    yes
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            );
-        }
-        if any {
-            panel = panel.push(group);
-        }
-    }
-
-    // L'arbre de décision : où le parcours s'arrête.
-    let states = template::steps(&applied.flags, &applied.answers);
-    let tree = STEPS
-        .iter()
-        .zip(states)
-        .fold(Column::new().spacing(4), |tree, (label, state)| {
-            let (mark, color) = match state {
-                StepState::Passed => ("●", c.accent_text),
-                // L'arrêt prend la couleur de la conduite (urgence ou avis).
-                StepState::Stopped => ("●", verdict_fg),
-                StepState::NotReached => ("○", c.muted),
-            };
-            let label = text(*label).size(13).color(match state {
-                StepState::NotReached => c.muted,
-                StepState::Passed => c.text,
-                StepState::Stopped => verdict_fg,
-            });
-            let label = if state == StepState::Stopped {
-                label.font(SEMIBOLD)
-            } else {
-                label
-            };
-            tree.push(
-                row![text(mark).size(13).color(color), label]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-            )
-        });
-    panel = panel.push(
-        column![
-            text("Arbre de décision")
-                .size(12)
-                .font(SEMIBOLD)
-                .color(c.muted),
-            tree
-        ]
-        .spacing(6),
-    );
-
-    let log = button(text("Consigner dans l'anamnèse").size(13).font(SEMIBOLD))
-        .padding([6, 12])
-        .style(style::secondary_button(c))
-        .on_press_maybe(
-            (!closed && !matches!(verdict, Verdict::Pending(_))).then_some(EditorMessage::LogFlags),
-        );
-    panel = panel.push(
-        row![
-            container(
-                column![
-                    text(verdict.title()).font(SEMIBOLD).color(verdict_fg),
-                    text(verdict.advice()).size(13).color(verdict_fg),
-                ]
-                .spacing(2),
-            )
-            .padding([8, 12])
-            .width(Length::Fill)
-            .style(style::tag(c, verdict_bg)),
-            log,
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center),
-    );
-    Some(panel_frame(c, panel.into()))
-}
-
-/// Le cadre du panneau des drapeaux : un fond légèrement teinté.
-fn panel_frame<'a>(
-    c: &'static Colors,
-    content: Element<'a, EditorMessage>,
-) -> Element<'a, EditorMessage> {
-    container(content)
-        .padding([12, 14])
+        )
+        .padding([8, 12])
         .width(Length::Fill)
-        .style(style::tag(c, c.surface_alt))
-        .into()
+        .style(style::tinted_button(c, bg))
+        .on_press(EditorMessage::RevealRedFlags)
+        .into(),
+    )
 }
 
 /// L'identifiant du champ, pour lui rendre le focus (`operation::focus`).

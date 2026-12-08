@@ -111,6 +111,9 @@ impl Tab {
     }
 }
 
+/// L'identifiant du défilement de la fiche patient (pour y amener un élément).
+pub const PAGE_ID: &str = "fiche-patient";
+
 pub fn view<'a>(c: &'static Colors, dossier: Option<Dossier<'a>>) -> Element<'a, Message> {
     // `let ... else` : si aucun patient n'est sélectionné, on sort tout de suite.
     let Some(d) = dossier else {
@@ -165,6 +168,7 @@ pub fn view<'a>(c: &'static Colors, dossier: Option<Dossier<'a>>) -> Element<'a,
                 .padding([24.0, BODY_PADDING_X])
                 .width(Length::Fill)
         )
+        .id(PAGE_ID)
         .height(Length::Fill),
     ]
     .into()

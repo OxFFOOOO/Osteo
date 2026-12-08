@@ -1,5 +1,5 @@
-//! La carte « Drapeaux » de l'éditeur de consultation : le rouge (renvoi au
-//! panneau du modèle ou liste générale) puis les quatre couleurs
+//! La carte « Drapeaux » de l'éditeur de consultation : le rouge (drapeaux
+//! du modèle appliqué, ou liste générale) puis les quatre couleurs
 //! psychosociales, avec leurs signes à cocher et « Rien de notable ».
 
 use iced::widget::{Column, Row, button, checkbox, column, container, row, space, text};
@@ -10,6 +10,7 @@ use super::reveal::{Anchor, reveal};
 use super::{hline, style};
 use crate::model::flags::{ColorState, FlagColor, RED_HINT, RED_SIGNS};
 use crate::model::questionnaire::by_code;
+use crate::model::template::{self, Answer, AppliedTemplate, Level, STEPS, StepState, Verdict};
 use crate::theme::{Colors, FlagDot, SEMIBOLD};
 
 /// La pastille d'une couleur.
@@ -51,19 +52,22 @@ pub fn view<'a>(
     .align_y(Alignment::Center);
 
     // Le résumé : une pastille par couleur et son état.
-    let red_label = if editor.has_red_flags_panel() {
-        "modèle".to_string()
-    } else {
-        match review.red_state() {
-            ColorState::Unexamined => "–".to_string(),
-            ColorState::Nothing => "0".to_string(),
-            ColorState::Checked(n) => n.to_string(),
-        }
+    let alert = template::red_alert(editor.applied_template(), review);
+    let (red_label, red_hit) = match (template::with_flags(editor.applied_template()), alert) {
+        (_, Some(_)) => ("!".to_string(), true),
+        (Some(t), None) => match template::verdict(&t.flags, &t.answers) {
+            Verdict::Pending(_) => (format!("{}/{}", answered(t), t.flags.len()), false),
+            _ => ("0".to_string(), false),
+        },
+        (None, None) => match review.red_state() {
+            ColorState::Unexamined => ("–".to_string(), false),
+            ColorState::Nothing => ("0".to_string(), false),
+            ColorState::Checked(n) => (n.to_string(), true),
+        },
     };
-    let mut summary =
-        Row::new()
-            .spacing(6)
-            .push(chip(c, FlagDot::Red, red_label, !review.red.is_empty()));
+    let mut summary = Row::new()
+        .spacing(6)
+        .push(chip(c, FlagDot::Red, red_label, red_hit));
     for color in FlagColor::ALL {
         let (label, hit) = match review.state(color) {
             ColorState::Unexamined => ("–".to_string(), false),
@@ -90,9 +94,42 @@ pub fn view<'a>(
         button(text("Consigner dans l'anamnèse").size(13).font(SEMIBOLD))
             .padding([6, 12])
             .style(style::secondary_button(c))
-            .on_press_maybe((!closed).then_some(EditorMessage::LogPsyFlags)),
+            .on_press_maybe((!closed).then_some(EditorMessage::LogFlags)),
     );
-    frame(c, card.into())
+    if !editor.red_examined() {
+        card = card.push(
+            text("Drapeaux rouges à vérifier avant de les consigner.")
+                .size(12)
+                .color(c.muted),
+        );
+    }
+    container(frame(c, card.into())).id(CARD_ID).into()
+}
+
+/// L'identifiant de la carte, pour l'amener à l'écran depuis l'alerte.
+pub const CARD_ID: &str = "carte-drapeaux";
+
+/// Le nombre de drapeaux du modèle qui ont une réponse.
+fn answered(t: &AppliedTemplate) -> usize {
+    t.answers.iter().filter(|a| **a != Answer::Unknown).count()
+}
+
+/// Couleurs (texte, fond) d'une conduite à tenir.
+pub fn verdict_colors(c: &'static Colors, verdict: Verdict) -> (iced::Color, iced::Color) {
+    match verdict {
+        Verdict::Urgent => (c.danger, c.danger_soft),
+        Verdict::Medical => (c.warning, c.warning_soft),
+        Verdict::Clear => (c.accent_text, c.accent_soft),
+        Verdict::Pending(_) => (c.muted, c.chip),
+    }
+}
+
+/// Couleurs (texte, fond) d'un niveau de drapeau.
+fn level_colors(c: &'static Colors, level: Level) -> (iced::Color, iced::Color) {
+    match level {
+        Level::Urgent => (c.danger, c.danger_soft),
+        Level::Medical => (c.warning, c.warning_soft),
+    }
 }
 
 /// Le cadre commun aux cartes de la colonne : une carte bordée, comme la
@@ -183,7 +220,7 @@ fn group_header<'a>(
     .into()
 }
 
-/// Le rouge : renvoi au panneau du modèle, ou liste générale.
+/// Le rouge : les drapeaux du modèle appliqué, ou la liste générale.
 fn red_group<'a>(
     c: &'static Colors,
     editor: &'a ConsultationEditor,
@@ -192,19 +229,23 @@ fn red_group<'a>(
     let review = editor.flags();
     let open = editor.group_open("rouge");
     let shown = editor.group_progress("rouge");
-    let applied = editor.applied_template().filter(|t| !t.flags.is_empty());
+    let applied = template::with_flags(editor.applied_template());
+    let alert = template::red_alert(editor.applied_template(), review);
     let red = review.red_state();
-    let state = match (applied, red) {
-        (Some(_), _) => "dans le modèle".to_string(),
-        (None, ColorState::Unexamined) => "à examiner".to_string(),
-        (None, ColorState::Nothing) => "rien de notable".to_string(),
-        (None, ColorState::Checked(1)) => "1 présent".to_string(),
-        (None, ColorState::Checked(n)) => format!("{n} présents"),
-    };
-    let state_color = match (applied, red) {
-        (None, ColorState::Checked(_)) => c.danger,
-        (None, ColorState::Nothing) => c.accent_text,
-        _ => c.muted,
+    let (state, state_color) = match (applied, alert, red) {
+        (_, Some(Verdict::Urgent), _) => ("urgence".to_string(), c.danger),
+        (Some(_), Some(_), _) => ("avis médical".to_string(), c.warning),
+        (Some(t), None, _) => match template::verdict(&t.flags, &t.answers) {
+            Verdict::Pending(_) => (
+                format!("{} / {} vérifiés", answered(t), t.flags.len()),
+                c.muted,
+            ),
+            _ => ("aucun drapeau rouge".to_string(), c.accent_text),
+        },
+        (None, _, ColorState::Unexamined) => ("à examiner".to_string(), c.muted),
+        (None, _, ColorState::Nothing) => ("rien de notable".to_string(), c.accent_text),
+        (None, _, ColorState::Checked(1)) => ("1 présent".to_string(), c.danger),
+        (None, _, ColorState::Checked(n)) => (format!("{n} présents"), c.danger),
     };
     let mut group = Column::new().push(group_header(
         c,
@@ -220,29 +261,142 @@ fn red_group<'a>(
     if shown <= 0.0 {
         return group.into();
     }
-    if let Some(t) = applied {
-        group = group.push(reveal(
-            column![
-                text(format!(
-                    "Les {} drapeaux rouges du modèle {} se vérifient dans son panneau \
-                     (oui / non, conduite à tenir).",
-                    t.flags.len(),
-                    t.name
-                ))
-                .size(12)
-                .color(c.muted),
-                button(text("Ouvrir le panneau").size(12).font(SEMIBOLD))
-                    .padding([3, 9])
-                    .style(style::secondary_button(c))
-                    .on_press(EditorMessage::ShowRedFlags),
+    let body = match applied {
+        Some(t) => template_flags(c, t, review, closed),
+        None => general_flags(c, review, closed),
+    };
+    group = group.push(reveal(body.padding(BODY_PADDING), shown, Anchor::Top));
+    group.into()
+}
+
+/// Les drapeaux du modèle : signes par niveau (Non / Oui), arbre de
+/// décision, conduite à tenir ; puis les signes généraux déjà cochés.
+fn template_flags<'a>(
+    c: &'static Colors,
+    t: &'a AppliedTemplate,
+    review: &'a crate::model::flags::FlagReview,
+    closed: bool,
+) -> Column<'a, EditorMessage> {
+    let verdict = template::verdict(&t.flags, &t.answers);
+    let shown_verdict = template::red_alert(Some(t), review).unwrap_or(verdict);
+    let (verdict_fg, verdict_bg) = verdict_colors(c, shown_verdict);
+    let mut items = Column::new()
+        .spacing(12)
+        .push(text(format!("Modèle {}", t.name)).size(12).color(c.muted));
+    for level in Level::ALL {
+        let (fg, bg) = level_colors(c, level);
+        let mut lines = Column::new().spacing(6).push(
+            row![
+                container(text(level.label()).size(12).font(SEMIBOLD).color(fg))
+                    .padding([2, 8])
+                    .style(style::tag(c, bg)),
+                text(level.hint()).size(12).color(c.muted),
             ]
-            .spacing(6)
-            .padding(BODY_PADDING),
-            shown,
-            Anchor::Top,
-        ));
-        return group.into();
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+        let mut any = false;
+        for (i, flag) in t.flags.iter().enumerate() {
+            if flag.level != level {
+                continue;
+            }
+            any = true;
+            let answer = t.answers.get(i).copied().unwrap_or_default();
+            let no = button(text("Non").size(13))
+                .padding([3, 12])
+                .style(style::choice(c, answer == Answer::No))
+                .on_press_maybe((!closed).then_some(EditorMessage::Answer(i, Answer::No)));
+            let yes = button(text("Oui").size(13))
+                .padding([3, 12])
+                .on_press_maybe((!closed).then_some(EditorMessage::Answer(i, Answer::Yes)));
+            let yes = if answer == Answer::Yes {
+                yes.style(style::alert_button(c, true))
+            } else {
+                yes.style(style::choice(c, false))
+            };
+            lines = lines.push(
+                row![
+                    text(flag.label.as_str())
+                        .size(13)
+                        .color(c.text)
+                        .width(Length::Fill),
+                    no,
+                    yes
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            );
+        }
+        if any {
+            items = items.push(lines);
+        }
     }
+
+    // L'arbre de décision : où le parcours s'arrête.
+    let states = template::steps(&t.flags, &t.answers);
+    let tree = STEPS
+        .iter()
+        .zip(states)
+        .fold(Column::new().spacing(4), |tree, (label, state)| {
+            let (mark, color) = match state {
+                StepState::Passed => ("●", c.accent_text),
+                // L'arrêt prend la couleur de la conduite (urgence ou avis).
+                StepState::Stopped => ("●", verdict_fg),
+                StepState::NotReached => ("○", c.muted),
+            };
+            let label = text(*label).size(13).color(match state {
+                StepState::NotReached => c.muted,
+                StepState::Passed => c.text,
+                StepState::Stopped => verdict_fg,
+            });
+            let label = if state == StepState::Stopped {
+                label.font(SEMIBOLD)
+            } else {
+                label
+            };
+            tree.push(
+                row![text(mark).size(13).color(color), label]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+            )
+        });
+    items = items.push(tree);
+    items = items.push(
+        container(
+            column![
+                text(shown_verdict.title()).font(SEMIBOLD).color(verdict_fg),
+                text(shown_verdict.advice()).size(13).color(verdict_fg),
+            ]
+            .spacing(2),
+        )
+        .padding([8, 12])
+        .width(Length::Fill)
+        .style(style::tag(c, verdict_bg)),
+    );
+
+    // Des signes généraux cochés avant d'appliquer le modèle : un signe
+    // d'alerte relevé ne doit pas disparaître de l'écran.
+    if !review.red.is_empty() {
+        let mut general = Column::new().spacing(4).push(
+            text("Signes généraux déjà cochés")
+                .size(12)
+                .font(SEMIBOLD)
+                .color(c.muted),
+        );
+        for sign in RED_SIGNS.iter().filter(|s| review.red.contains(s.code)) {
+            general = general.push(sign_box(c, sign.code, sign.label, None, true, closed));
+        }
+        items = items.push(general);
+    }
+    items
+}
+
+/// La liste rouge générale (sans modèle à drapeaux).
+fn general_flags<'a>(
+    c: &'static Colors,
+    review: &'a crate::model::flags::FlagReview,
+    closed: bool,
+) -> Column<'a, EditorMessage> {
     let mut items = Column::new()
         .spacing(4)
         .push(text(RED_HINT).size(12).color(c.muted));
@@ -256,15 +410,12 @@ fn red_group<'a>(
             closed,
         ));
     }
-    items = items.push(nothing_button(
+    items.push(nothing_button(
         c,
-        red == ColorState::Nothing,
+        review.red_state() == ColorState::Nothing,
         closed,
         EditorMessage::RedNothing,
-    ));
-    group
-        .push(reveal(items.padding(BODY_PADDING), shown, Anchor::Top))
-        .into()
+    ))
 }
 
 /// « Rien de notable » : sous les signes d'une couleur.
