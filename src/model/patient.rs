@@ -245,9 +245,10 @@ impl Patient {
             .to_uppercase()
     }
 
-    /// Âge en années révolues à la date du jour.
-    pub fn age(&self) -> i32 {
-        age_on(self.birth_date, Local::now().date_naive())
+    /// Âge à afficher à la date du jour : « 10 jours », « 6 semaines »,
+    /// « 4 mois », « 35 ans ».
+    pub fn age_text(&self) -> String {
+        age_text_on(self.birth_date, Local::now().date_naive())
     }
 }
 
@@ -259,6 +260,24 @@ pub fn age_on(birth: NaiveDate, today: NaiveDate) -> i32 {
         age -= 1;
     }
     age
+}
+
+/// Âge à afficher à une date donnée, à l'échelle qui parle pour un bébé :
+/// en jours les deux premières semaines, en semaines jusqu'à 3 mois, en
+/// mois jusqu'à 2 ans (« 1 an » pile à 12 mois), en années ensuite.
+pub fn age_text_on(birth: NaiveDate, today: NaiveDate) -> String {
+    let Some(months) = months_on(birth, today) else {
+        // Naissance dans le futur (saisie erronée) : on garde l'ancien affichage.
+        return format!("{} ans", age_on(birth, today));
+    };
+    let days = (today - birth).num_days();
+    match months {
+        _ if days < 2 => format!("{days} jour"),
+        _ if days < 14 => format!("{days} jours"),
+        0..=2 => format!("{} semaines", days / 7),
+        3..=23 => crate::model::template::age_label(months),
+        _ => format!("{} ans", age_on(birth, today)),
+    }
 }
 
 /// Âge en mois révolus à une date donnée ; `None` si la naissance est après
@@ -374,6 +393,26 @@ mod tests {
     fn age_avant_et_apres_anniversaire() {
         assert_eq!(age_on(d(1992, 3, 12), d(2026, 3, 11)), 33);
         assert_eq!(age_on(d(1992, 3, 12), d(2026, 3, 12)), 34);
+    }
+
+    #[test]
+    fn age_affiche_a_l_echelle_du_bebe() {
+        let birth = d(2026, 1, 31);
+        let on = |y, m, day| age_text_on(birth, d(y, m, day));
+        assert_eq!(on(2026, 1, 31), "0 jour");
+        assert_eq!(on(2026, 2, 1), "1 jour");
+        assert_eq!(on(2026, 2, 13), "13 jours");
+        assert_eq!(on(2026, 2, 14), "2 semaines");
+        assert_eq!(on(2026, 3, 14), "6 semaines");
+        assert_eq!(on(2026, 4, 29), "12 semaines", "veille des 3 mois");
+        assert_eq!(on(2026, 4, 30), "3 mois", "le 31 recalé au 30 avril");
+        assert_eq!(on(2026, 5, 31), "4 mois");
+        assert_eq!(on(2027, 1, 31), "1 an");
+        assert_eq!(on(2027, 8, 15), "18 mois");
+        assert_eq!(on(2028, 1, 30), "23 mois");
+        assert_eq!(on(2028, 1, 31), "2 ans");
+        assert_eq!(age_text_on(d(1992, 3, 12), d(2026, 3, 12)), "34 ans");
+        assert_eq!(age_text_on(d(2027, 1, 1), d(2026, 1, 1)), "-1 ans");
     }
 
     #[test]

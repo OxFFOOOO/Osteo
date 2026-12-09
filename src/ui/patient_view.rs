@@ -290,8 +290,8 @@ fn header<'a>(
     // Ligne d'infos : on n'affiche que les champs renseignés.
     let infos = [
         format!(
-            "{} ans · né(e) le {}",
-            p.age(),
+            "{} · né(e) le {}",
+            p.age_text(),
             p.birth_date.format("%d/%m/%Y")
         ),
         excerpt(&p.job, JOB_MAX).text,

@@ -312,7 +312,7 @@ fn line<'a>(
         avatar(c, p.initials(), 36.0),
         column![
             marked_name(c, p.full_name(), &marks),
-            text(format!("{} ans", p.age())).size(13).color(c.muted),
+            text(p.age_text()).size(13).color(c.muted),
         ]
         .spacing(2),
     ]
