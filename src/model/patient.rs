@@ -355,10 +355,58 @@ pub fn demo_patients() -> Vec<Patient> {
     ]
 }
 
+/// L'ordre de la liste des patients : nom, puis prénom, puis identifiant.
+///
+/// Il doit être **exactement** celui de la base
+/// (`ORDER BY family_name COLLATE NOCASE, first_name COLLATE NOCASE, id`),
+/// pour qu'un patient créé ou renommé soit rangé à la même place que si
+/// l'on relisait toute la liste. Or `NOCASE` ne confond majuscules et
+/// minuscules que pour les lettres sans accent (A–Z) et compare ensuite les
+/// octets : « Élise » passe donc après « Zoé ». On fait pareil.
+pub fn list_order(a: &Patient, b: &Patient) -> std::cmp::Ordering {
+    fn nocase(text: &str) -> impl Iterator<Item = u8> + '_ {
+        text.bytes().map(|b| b.to_ascii_lowercase())
+    }
+    nocase(&a.family_name)
+        .cmp(nocase(&b.family_name))
+        .then_with(|| nocase(&a.first_name).cmp(nocase(&b.first_name)))
+        .then_with(|| a.id.cmp(&b.id))
+}
+
 // Les tests vivent à côté du code qu'ils testent. `cargo test` les lance.
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordre_de_liste_identique_a_sqlite() {
+        let db = crate::db::Db::open_in_memory().unwrap();
+        let noms = [
+            ("Dupont", "Camille"),
+            ("dupont", "Camille"),
+            ("DUPONT", "camille"),
+            ("Élise", "Anne"),
+            ("Eloise", "Anne"),
+            ("Zoé", "Anne"),
+            ("de la Tour", "Paul"),
+            ("De La Tour", "Paul"),
+            ("Martin", "Léa"),
+            ("Martinez", "Léa"),
+            ("Martin", ""),
+            ("Martin", "léa"),
+            ("Œuvre", "Jean"),
+            ("oeuvre", "Jean"),
+        ];
+        for (nom, prenom) in noms {
+            let date = NaiveDate::from_ymd_opt(1990, 1, 1).unwrap();
+            db.insert_patient(&Patient::new(nom, prenom, date)).unwrap();
+        }
+        let selon_la_base = db.patients().unwrap();
+        let mut selon_list_order = selon_la_base.clone();
+        selon_list_order.reverse();
+        selon_list_order.sort_by(list_order);
+        assert_eq!(selon_list_order, selon_la_base);
+    }
 
     #[test]
     fn textes_longs_du_mode_de_vie() {

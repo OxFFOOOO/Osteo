@@ -41,7 +41,24 @@ impl Db {
 
     /// Écrit le plan. `current` : le praticien connecté, qui peut prendre la
     /// place d'un praticien de la base source (`options.link_current_to`).
+    ///
+    /// Écriture durable (comme une facture) : l'import apporte des factures
+    /// et la reprise de la numérotation.
     pub fn apply_import(
+        &mut self,
+        plan: &ImportPlan,
+        options: &ImportOptions,
+        current: Option<i64>,
+    ) -> std::result::Result<Report, String> {
+        self.set_durable(true).map_err(|e| e.to_string())?;
+        let result = self.apply_import_now(plan, options, current);
+        let back = self.set_durable(false);
+        let report = result?;
+        back.map_err(|e| e.to_string())?;
+        Ok(report)
+    }
+
+    fn apply_import_now(
         &mut self,
         plan: &ImportPlan,
         options: &ImportOptions,

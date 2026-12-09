@@ -33,6 +33,7 @@ use crate::model::document::{self, Document, DocumentFile};
 use crate::model::image::{ImageFormat, StoredImage};
 use crate::model::invoice::{Issuer, PatientSnapshot, PaymentMethod, Snapshot};
 use crate::model::invoice_email::{EmailStatus, InvoiceEmail};
+use crate::model::patient::list_order;
 use crate::model::practitioner::Profile;
 use crate::model::search::SearchQuery;
 use crate::model::template::Template;
@@ -1386,6 +1387,11 @@ impl Osteo {
                     // Plus d'interface pour l'afficher : on l'écrit dans le terminal.
                     eprintln!("Impossible de retenir la taille de la fenêtre : {e}");
                 }
+                // La base redevient un fichier unique (sans `-wal` ni `-shm`) :
+                // `iced::exit` ne garantit pas que `Db` soit détruite proprement.
+                if let Err(e) = self.db.close_cleanly() {
+                    eprintln!("Fermeture de la base incomplète : {e}");
+                }
                 return iced::exit();
             }
             Message::CloseRequested => {
@@ -1984,7 +1990,7 @@ impl Osteo {
             Ok(id) => {
                 let is_new = patient.id.is_none();
                 self.form = None;
-                self.reload_patients();
+                self.refresh_patient(id);
                 if is_new {
                     self.open_patient(id);
                     self.tab = Tab::Informations;
@@ -1998,10 +2004,13 @@ impl Osteo {
         let Some(form) = &self.history_form else {
             return;
         };
-        match self.db.update_patient(&form.patient()) {
+        let patient = form.patient();
+        match self.db.update_patient(&patient) {
             Ok(()) => {
                 self.history_form = None;
-                self.reload_patients();
+                if let Some(id) = patient.id {
+                    self.refresh_patient(id);
+                }
             }
             Err(e) => self.notify_error(format!("Enregistrement des antécédents impossible : {e}")),
         }
@@ -2329,7 +2338,7 @@ impl Osteo {
         match self.db.delete_patient(id, Local::now().naive_local()) {
             Ok(kept) => {
                 self.delete_form = None;
-                self.reload_patients();
+                self.forget_patient(id);
                 self.reload_invoices();
                 self.refresh_dashboard();
                 if self.selected == Some(id) {
@@ -2357,6 +2366,34 @@ impl Osteo {
             Err(e) => self.notify_error(format!("Lecture des patients impossible : {e}")),
         }
         self.reload_last_visits();
+    }
+
+    /// Remet à jour un seul patient dans la liste (après sa création ou sa
+    /// modification), sans relire toute la patientèle : on relit sa fiche
+    /// telle qu'enregistrée et on la range à sa place. Le résultat est le même
+    /// qu'une relecture complète (même ordre que la base, voir `list_order`).
+    fn refresh_patient(&mut self, id: i64) {
+        self.patients.retain(|p| p.id != Some(id));
+        match self.db.patient(id) {
+            Ok(patient) => {
+                let at = self
+                    .patients
+                    .binary_search_by(|p| list_order(p, &patient))
+                    .unwrap_or_else(|at| at);
+                self.patients.insert(at, patient);
+            }
+            // Lecture impossible : on se rabat sur la relecture complète.
+            Err(_) => self.reload_patients(),
+        }
+    }
+
+    /// Retire un patient supprimé de la liste et de tout ce qui s'y rapporte
+    /// (dernières visites, nombre de séances, patients récents).
+    fn forget_patient(&mut self, id: i64) {
+        self.patients.retain(|p| p.id != Some(id));
+        self.last_visits.remove(&id);
+        self.consultation_counts.remove(&id);
+        self.recent.retain(|&r| r != id);
     }
 
     fn reload_last_visits(&mut self) {
@@ -4072,7 +4109,7 @@ impl Osteo {
         };
         patient.email = email.to_string();
         match self.db.update_patient(&patient) {
-            Ok(()) => self.reload_patients(),
+            Ok(()) => self.refresh_patient(patient_id),
             Err(e) => self.notify_error(format!("Enregistrement de l'adresse impossible : {e}")),
         }
     }
@@ -7543,6 +7580,98 @@ mod tests {
         assert_eq!(in_db.sex.unwrap().label(), "Non binaire");
     }
 
+    // ─────────── Liste des patients mise à jour sur place (spec 014) ───────────
+
+    /// La liste en mémoire est exactement celle qu'on relirait dans la base.
+    fn liste_a_jour(app: &Osteo) {
+        assert_eq!(app.patients, app.db.patients().unwrap());
+    }
+
+    fn saisir_fiche(app: &mut Osteo, champs: &[(crate::ui::patient_form::Field, &str)]) {
+        for (field, value) in champs {
+            let _ = app.update(Message::Form(FormMessage::Changed(*field, (*value).into())));
+        }
+        let _ = app.update(Message::Form(FormMessage::Save));
+        assert!(app.form.is_none(), "{:?}", app.error());
+    }
+
+    #[test]
+    fn creation_patient_liste_a_jour_sans_relecture() {
+        use crate::ui::patient_form::Field;
+        let mut app = app();
+        let count = app.patients.len();
+        let _ = app.update(Message::NewPatient);
+        saisir_fiche(
+            &mut app,
+            &[
+                (Field::FamilyName, "Durand"),
+                (Field::FirstName, "Élise"),
+                (Field::BirthDate, "01/01/2000"),
+            ],
+        );
+        assert_eq!(app.patients.len(), count + 1);
+        assert!(app.patients.iter().any(|p| p.first_name == "Élise"));
+        liste_a_jour(&app);
+    }
+
+    #[test]
+    fn renommage_patient_replace_dans_l_ordre() {
+        use crate::ui::patient_form::Field;
+        let mut app = app();
+        let id = app.selected.unwrap();
+        let _ = app.update(Message::EditPatient);
+        saisir_fiche(&mut app, &[(Field::FamilyName, "Aaron")]);
+        assert_eq!(app.patients[0].id, Some(id), "rangé en tête de liste");
+        liste_a_jour(&app);
+
+        let _ = app.update(Message::EditPatient);
+        saisir_fiche(&mut app, &[(Field::FamilyName, "Zola")]);
+        liste_a_jour(&app);
+    }
+
+    #[test]
+    fn antecedents_enregistres_liste_a_jour() {
+        let mut app = app();
+        let id = app.selected.unwrap();
+        let _ = app.update(Message::TabSelected(Tab::History));
+        let _ = app.update(Message::EditHistory);
+        for ch in "Appendicectomie".chars() {
+            let _ = app.update(Message::History(HistoryMessage::Edit(
+                crate::model::patient::HistoryField::Surgical,
+                Action::Edit(Edit::Insert(ch)),
+            )));
+        }
+        let _ = app.update(Message::History(HistoryMessage::Save));
+        assert!(app.history_form.is_none(), "{:?}", app.error());
+        let patient = app.patients.iter().find(|p| p.id == Some(id)).unwrap();
+        assert!(format!("{patient:?}").contains("Appendicectomie"));
+        liste_a_jour(&app);
+    }
+
+    #[test]
+    fn suppression_patient_retire_partout() {
+        let mut app = app();
+        let id = app.selected.unwrap();
+        // Une séance, pour vérifier les dernières visites et les compteurs.
+        let _ = app.update(Message::TabSelected(Tab::Consultations));
+        let _ = app.update(Message::NewConsultation);
+        type_text(&mut app, TextField::Treatment, "Manip");
+        app.reload_last_visits();
+        assert!(app.consultation_counts.contains_key(&id));
+        assert!(app.last_visits.contains_key(&id));
+        app.recent.insert(0, id);
+        let name = selected_family_name(&app);
+        ask_delete(&mut app, &name);
+        let _ = app.update(Message::DeletePatient(DeleteMessage::Confirm));
+        assert!(app.delete_form.is_none(), "{:?}", app.error());
+
+        liste_a_jour(&app);
+        assert!(!app.last_visits.contains_key(&id));
+        assert!(!app.consultation_counts.contains_key(&id));
+        assert!(!app.recent.contains(&id));
+        assert_eq!(app.last_visits, app.db.last_visits().unwrap());
+    }
+
     #[test]
     fn exporter_puis_restaurer() {
         let mut app = app();
@@ -8371,6 +8500,7 @@ mod tests {
             .find(|p| p.id == Some(invoice.patient_id))
             .unwrap();
         assert_eq!(patient.email, "lea@example.fr");
+        liste_a_jour(&app);
         assert!(matches!(
             app.email_statuses.get(&id),
             Some(EmailStatus::Sent(_))

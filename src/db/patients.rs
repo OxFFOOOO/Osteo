@@ -73,18 +73,26 @@ impl DeletionSummary {
 }
 
 impl Db {
-    /// Tous les patients, triés par nom puis prénom.
+    /// Tous les patients, triés par nom puis prénom (puis identifiant, pour
+    /// départager les homonymes toujours de la même façon). Même ordre que
+    /// `model::patient::list_order`.
     pub fn patients(&self) -> Result<Vec<Patient>> {
         let sql = format!(
             "SELECT {COLUMNS} FROM patients
              WHERE deleted_at IS NULL
-             ORDER BY family_name COLLATE NOCASE, first_name COLLATE NOCASE"
+             ORDER BY family_name COLLATE NOCASE, first_name COLLATE NOCASE, id"
         );
         let mut stmt = self.conn.prepare(&sql)?;
         // `query_map` renvoie un itérateur de `Result<Patient>` ;
         // `collect` le transforme en `Result<Vec<Patient>>` : la première
         // erreur rencontrée interrompt tout.
         stmt.query_map([], from_row)?.collect()
+    }
+
+    /// Un seul patient, tel qu'il est enregistré (pas un patient supprimé).
+    pub fn patient(&self, id: i64) -> Result<Patient> {
+        let sql = format!("SELECT {COLUMNS} FROM patients WHERE id = ?1 AND deleted_at IS NULL");
+        self.conn.query_row(&sql, [id], from_row)
     }
 
     /// Enregistre un nouveau patient et renvoie son identifiant.
@@ -281,6 +289,21 @@ mod tests {
     fn patient(db: &Db, name: &str) -> i64 {
         let p = Patient::new(name, "Léa", NaiveDate::from_ymd_opt(1992, 3, 12).unwrap());
         db.insert_patient(&p).unwrap()
+    }
+
+    #[test]
+    fn lecture_d_un_seul_patient() {
+        let db = Db::open_in_memory().unwrap();
+        let id = patient(&db, "Durand");
+        assert_eq!(db.patient(id).unwrap().family_name, "Durand");
+        assert!(db.patient(id + 100).is_err(), "patient inexistant");
+        db.conn
+            .execute(
+                "UPDATE patients SET deleted_at = '2026-11-29 10:00:00' WHERE id = ?1",
+                [id],
+            )
+            .unwrap();
+        assert!(db.patient(id).is_err(), "patient supprimé");
     }
 
     #[test]

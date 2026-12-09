@@ -210,22 +210,28 @@ impl Db {
         date: NaiveDateTime,
         numbering: Numbering,
     ) -> Result<Invoice> {
-        // Transaction « IMMEDIATE » : on verrouille la base en écriture dès le
-        // début, pour que deux émissions simultanées ne prennent jamais le même
-        // numéro (utile le jour où plusieurs postes partageront la base).
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let id = insert(
-            &tx,
-            InvoiceKind::Invoice,
-            truncate(date),
-            new,
-            None,
-            numbering,
-        )?;
-        tx.commit()?;
-        self.invoice(id)
+        // Écriture durable : une fois la facture montrée ou envoyée, une
+        // coupure de courant ne doit pas pouvoir l'annuler (son numéro
+        // resservirait à une autre).
+        self.durably(|db| {
+            // Transaction « IMMEDIATE » : on verrouille la base en écriture dès
+            // le début, pour que deux émissions simultanées ne prennent jamais
+            // le même numéro (utile le jour où plusieurs postes partageront la
+            // base).
+            let tx = db
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let id = insert(
+                &tx,
+                InvoiceKind::Invoice,
+                truncate(date),
+                new,
+                None,
+                numbering,
+            )?;
+            tx.commit()?;
+            db.invoice(id)
+        })
     }
 
     /// Annule une facture en émettant un avoir du montant opposé.
@@ -252,19 +258,22 @@ impl Db {
             paid_on: None,
             snapshot: original.snapshot.clone(),
         };
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let credit_id = insert(
-            &tx,
-            InvoiceKind::CreditNote,
-            truncate(date),
-            &credit,
-            Some(id),
-            numbering,
-        )?;
-        tx.commit()?;
-        self.invoice(credit_id)
+        // Écriture durable, comme une facture (voir `issue_invoice`).
+        self.durably(|db| {
+            let tx = db
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let credit_id = insert(
+                &tx,
+                InvoiceKind::CreditNote,
+                truncate(date),
+                &credit,
+                Some(id),
+                numbering,
+            )?;
+            tx.commit()?;
+            db.invoice(credit_id)
+        })
     }
 
     /// Enregistre (ou annule) le règlement d'une facture.
@@ -302,7 +311,10 @@ mod tests {
     }
 
     fn setup() -> (Db, NewInvoice) {
-        let db = Db::open_in_memory().unwrap();
+        setup_with(Db::open_in_memory().unwrap())
+    }
+
+    fn setup_with(db: Db) -> (Db, NewInvoice) {
         let p = Patient::new(
             "Martin",
             "Léa",
@@ -331,6 +343,38 @@ mod tests {
             },
         };
         (db, new)
+    }
+
+    #[test]
+    fn facture_emise_ecrite_durablement() {
+        let (path, db) = crate::db::tests::base_fichier("facture-durable");
+        let (mut db, new) = setup_with(db);
+        let facture = db
+            .issue_invoice(&new, at(2026, 3, 2), Numbering::from_start(1))
+            .unwrap();
+        let avoir = db
+            .cancel_invoice(facture.id.unwrap(), at(2026, 3, 3))
+            .unwrap();
+        assert_eq!(
+            db.conn
+                .query_row("PRAGMA synchronous", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1,
+            "retour au réglage rapide après l'émission"
+        );
+        // Arrêt sans fermeture : ni `close_cleanly`, ni `Drop`.
+        std::mem::forget(db);
+
+        let mut db = Db::open(&path).unwrap();
+        assert_eq!(
+            db.invoice(facture.id.unwrap()).unwrap().number(),
+            "2026-0001"
+        );
+        assert_eq!(db.invoice(avoir.id.unwrap()).unwrap().number(), "2026-0002");
+        let suivante = db
+            .issue_invoice(&new, at(2026, 3, 4), Numbering::from_start(1))
+            .unwrap();
+        assert_eq!(suivante.number(), "2026-0003", "aucun numéro réattribué");
     }
 
     #[test]

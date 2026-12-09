@@ -64,6 +64,15 @@ impl From<rusqlite::Error> for BackupError {
     }
 }
 
+/// Le fichier est-il une base SQLite en mode WAL ? (octet 18 de l'en-tête)
+fn is_wal_file(path: &Path) -> bool {
+    use std::io::Read;
+    let mut header = [0u8; 19];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut header))
+        .is_ok_and(|()| header[18] == 2)
+}
+
 /// Vérifie qu'un fichier est une sauvegarde lisible et résume son contenu.
 pub fn inspect_backup(path: &Path) -> Result<BackupInfo, BackupError> {
     if !path.is_file() {
@@ -130,7 +139,22 @@ impl Db {
             BackupError::Io(format!("chemin non pris en charge : {}", tmp.display()))
         })?;
 
-        self.conn.execute("VACUUM INTO ?1", [tmp_str])?;
+        // Écriture durable : en mode rapide, rien ne garantirait que la copie
+        // soit sur le disque avant d'être renommée.
+        self.set_durable(true)?;
+        let copied = self.conn.execute("VACUUM INTO ?1", [tmp_str]);
+        self.set_durable(false)?;
+        copied?;
+        // La sauvegarde doit être un fichier classique, autonome : une base
+        // en mode WAL ne s'ouvre pas toujours en lecture seule (il lui faut
+        // un fichier `-shm` à côté).
+        if is_wal_file(&tmp) {
+            let copy = Connection::open(&tmp)?;
+            copy.pragma_update(None, "journal_mode", "DELETE")?;
+        }
+        std::fs::File::open(&tmp)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| BackupError::Io(format!("écriture de {} : {e}", tmp.display())))?;
         std::fs::rename(&tmp, path)
             .map_err(|e| BackupError::Io(format!("écriture de {} : {e}", path.display())))?;
         Ok(())
@@ -144,7 +168,16 @@ impl Db {
     pub fn restore_from(&mut self, path: &Path) -> Result<BackupInfo, BackupError> {
         let info = inspect_backup(path)?;
         let source = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        Backup::new(&source, &mut self.conn)?.run_to_completion(256, Duration::ZERO, None)?;
+        // En mode WAL, SQLite refuserait la recopie d'une base dont la taille
+        // de page diffère : on la fait en mode classique, puis on revient.
+        let wal = self.is_wal();
+        self.close_cleanly()?;
+        let copied = Backup::new(&source, &mut self.conn)
+            .and_then(|backup| backup.run_to_completion(256, Duration::ZERO, None));
+        if wal {
+            self.activer_wal();
+        }
+        copied?;
         migrations::run(&mut self.conn)?;
         Ok(info)
     }
@@ -179,6 +212,42 @@ mod tests {
             db.insert_patient(&p).unwrap();
         }
         db
+    }
+
+    #[test]
+    fn sauvegarde_en_mode_classique_et_a_jour() {
+        use crate::db::tests::{base_fichier, octet_mode};
+        let (path, db) = base_fichier("sauvegarde-wal");
+        let p = Patient::new(
+            "Dupont",
+            "Camille",
+            NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
+        );
+        db.insert_patient(&p).unwrap();
+        // Pas de `close_cleanly` : la donnée n'est encore que dans le `-wal`.
+        let copie = path.with_file_name("copie.osteo");
+        db.backup_to(&copie).unwrap();
+        assert_eq!(octet_mode(&copie), 1, "sauvegarde en mode classique");
+        assert_eq!(inspect_backup(&copie).unwrap().patients, 1);
+    }
+
+    #[test]
+    fn restauration_dans_une_base_wal() {
+        use crate::db::tests::base_fichier;
+        let dir = tmp_dir("restauration-wal");
+        let file = dir.join("copie.osteo");
+        db_with(&["Martin", "Bernard"]).backup_to(&file).unwrap();
+
+        let (_, mut db) = base_fichier("restauration-wal");
+        db.insert_patient(&Patient::new(
+            "Autre",
+            "Test",
+            NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
+        ))
+        .unwrap();
+        db.restore_from(&file).unwrap();
+        assert_eq!(db.patients().unwrap().len(), 2);
+        assert!(db.is_wal(), "retour au mode WAL après la restauration");
     }
 
     #[test]
