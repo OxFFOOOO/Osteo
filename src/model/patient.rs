@@ -231,8 +231,10 @@ impl Patient {
         }
     }
 
-    pub fn full_name(&self) -> String {
-        format!("{} {}", self.first_name, self.family_name)
+    /// Le nom affiché à l'écran : « DUPONT Camille » (nom d'abord, en
+    /// capitales ; voir `model::name`). La fiche garde la saisie d'origine.
+    pub fn display_name(&self) -> String {
+        crate::model::name::screen(&self.family_name, &self.first_name)
     }
 
     /// « LM » pour Léa Martin.
@@ -377,6 +379,21 @@ pub fn list_order(a: &Patient, b: &Patient) -> std::cmp::Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nom_affiche_identique_quelle_que_soit_la_saisie() {
+        let date = NaiveDate::from_ymd_opt(1990, 1, 1).unwrap();
+        for (nom, prenom) in [
+            ("dupont", "camille"),
+            ("DUPONT", "CAMILLE"),
+            ("Dupont", "Camille"),
+        ] {
+            assert_eq!(
+                Patient::new(nom, prenom, date).display_name(),
+                "DUPONT Camille"
+            );
+        }
+    }
 
     #[test]
     fn ordre_de_liste_identique_a_sqlite() {

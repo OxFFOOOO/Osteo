@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use super::Patient;
 use super::cabinet::Cabinet;
 use super::money::Amount;
+use super::name;
 use super::practitioner::Practitioner;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,9 +99,11 @@ pub struct PatientSnapshot {
 impl From<&Patient> for PatientSnapshot {
     fn from(p: &Patient) -> Self {
         Self {
-            family_name: p.family_name.clone(),
-            birth_name: p.birth_name.clone(),
-            first_name: p.first_name.clone(),
+            // Le nom figé sur la facture est écrit à la française (« DUPONT »,
+            // « Élise ») : la facture est un document remis au patient.
+            family_name: name::family(&p.family_name),
+            birth_name: name::family(&p.birth_name),
+            first_name: name::given(&p.first_name),
             address_street: p.address_street.clone(),
             address_complement: p.address_complement.clone(),
             address_zipcode: p.address_zipcode.clone(),
@@ -149,8 +152,8 @@ impl Issuer {
     pub fn new(practitioner: &Practitioner, cabinet: &Cabinet, siret: &str) -> Self {
         let p = &practitioner.profile;
         Self {
-            practitioner_family_name: practitioner.family_name.clone(),
-            practitioner_first_name: practitioner.first_name.clone(),
+            practitioner_family_name: name::family(&practitioner.family_name),
+            practitioner_first_name: name::given(&practitioner.first_name),
             practitioner_title: p.title.clone(),
             professional_id_label: p.professional_id_label.clone(),
             professional_id: p.professional_id.clone(),
@@ -278,10 +281,13 @@ impl Invoice {
         self.cancelled_by_kind == Some(InvoiceKind::Invoice)
     }
 
+    /// Le patient tel qu'affiché dans la liste des factures : « DUPONT
+    /// Camille ». C'est de l'affichage : l'instantané de la facture (et donc
+    /// son PDF) n'est jamais modifié.
     pub fn patient_name(&self) -> String {
-        format!(
-            "{} {}",
-            self.snapshot.patient.family_name, self.snapshot.patient.first_name
+        name::screen(
+            &self.snapshot.patient.family_name,
+            &self.snapshot.patient.first_name,
         )
     }
 
@@ -331,6 +337,29 @@ mod tests {
         assert_eq!(snapshot.issuer.practitioner_family_name, "Dupont");
         assert_eq!(snapshot.issuer.siret, "123");
         assert_eq!(snapshot.rate, None);
+    }
+
+    #[test]
+    fn instantane_patient_mis_en_forme() {
+        let mut p = Patient::new(
+            "durand",
+            "élise",
+            chrono::NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
+        );
+        p.birth_name = "martin".into();
+        let snapshot = PatientSnapshot::from(&p);
+        assert_eq!(snapshot.family_name, "DURAND");
+        assert_eq!(snapshot.birth_name, "MARTIN");
+        assert_eq!(snapshot.first_name, "Élise");
+    }
+
+    #[test]
+    fn emetteur_mis_en_forme() {
+        let practitioner = Practitioner::new("camille", "dupont");
+        let issuer = Issuer::new(&practitioner, &Cabinet::default(), "");
+        assert_eq!(issuer.practitioner_family_name, "DUPONT");
+        assert_eq!(issuer.practitioner_first_name, "Camille");
+        assert_eq!(issuer.practitioner_name(), "Camille DUPONT");
     }
 
     #[test]

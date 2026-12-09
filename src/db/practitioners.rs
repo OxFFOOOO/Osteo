@@ -393,7 +393,7 @@ mod tests {
             ))
             .unwrap();
         let s = db.retirement_summary(b).unwrap();
-        assert_eq!(s.name, "Alex Martin");
+        assert_eq!(s.name, "Alex MARTIN");
         assert_eq!((s.consultations, s.in_progress), (2, 1));
         assert_eq!((s.invoices, s.credit_notes), (0, 0));
         assert!(!s.is_admin);

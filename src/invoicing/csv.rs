@@ -284,7 +284,7 @@ mod tests {
         let a = &l[2];
         assert_eq!(
             (a[0].as_str(), a[1].as_str(), a[4].as_str(), a[5].as_str()),
-            ("2026-0001", "Facture", "Martin", "Léa")
+            ("2026-0001", "Facture", "MARTIN", "Léa")
         );
         assert_eq!((a[7].as_str(), a[10].as_str()), ("3 rue des Lilas", "Lyon"));
         assert_eq!(

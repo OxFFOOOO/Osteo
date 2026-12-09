@@ -239,7 +239,7 @@ pub fn view<'a>(c: &'static Colors, form: &'a PatientForm) -> Element<'a, FormMe
     let title = if form.is_new() {
         "Nouveau patient".to_string()
     } else {
-        format!("Modifier · {}", form.draft.full_name())
+        format!("Modifier · {}", form.draft.display_name())
     };
 
     let identity = card(

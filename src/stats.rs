@@ -679,7 +679,7 @@ fn todo(
         .collect();
     let names: HashMap<i64, String> = patients
         .iter()
-        .filter_map(|p| Some((p.id?, p.full_name())))
+        .filter_map(|p| Some((p.id?, p.display_name())))
         .collect();
     let list = |keep: &dyn Fn(&Visit) -> bool| -> Vec<Pending> {
         let mut list: Vec<Pending> = visits

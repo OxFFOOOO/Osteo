@@ -510,7 +510,7 @@ mod tests {
         assert!(body.starts_with("Bonjour Léa,"));
         assert!(body.contains("facture n° 2026-0012 du 27/11/2026, d'un montant de 55,00"));
         assert!(body.ends_with("Camille Dupont"));
-        assert_eq!(fill_template("{inconnu} {nom}", &i), "{inconnu} Martin");
+        assert_eq!(fill_template("{inconnu} {nom}", &i), "{inconnu} MARTIN");
         assert_eq!(attachment_name(&i), "Facture 2026-0012.pdf");
 
         let credit = Invoice {

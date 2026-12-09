@@ -307,7 +307,11 @@ fn header<'a>(
 
     let identity = row![
         avatar(c, p.initials(), 52.0),
-        column![text(p.full_name()).size(22).font(BOLD).color(c.text), infos].spacing(4),
+        column![
+            text(p.display_name()).size(22).font(BOLD).color(c.text),
+            infos
+        ]
+        .spacing(4),
     ]
     .spacing(16)
     .align_y(Alignment::Center);
@@ -426,7 +430,10 @@ fn informations<'a>(c: &'static Colors, p: &'a Patient, max_width: f32) -> Eleme
         c,
         "Identité",
         vec![
-            ("Nom de naissance", p.birth_name.clone()),
+            (
+                "Nom de naissance",
+                crate::model::name::family(&p.birth_name),
+            ),
             (
                 "Sexe",
                 p.sex.map(|s| s.label()).unwrap_or_default().to_string(),

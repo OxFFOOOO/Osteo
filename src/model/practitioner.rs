@@ -10,6 +10,7 @@ use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 
 use super::money::Amount;
+use super::name;
 
 /// Un tarif prédéfini (« Enfant », « Partenariat Be Good Fitness »…).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -180,17 +181,17 @@ impl Practitioner {
         self.retired_at.is_none()
     }
 
+    /// « Camille DUPONT » (voir `model::name`).
     pub fn full_name(&self) -> String {
-        format!("{} {}", self.first_name, self.family_name)
-            .trim()
-            .to_string()
+        name::document(&self.first_name, &self.family_name)
     }
 
-    /// « C. Dupont » : pour les espaces restreints (menu latéral).
+    /// « C. DUPONT » : pour les espaces restreints (menu latéral).
     pub fn short_name(&self) -> String {
-        match self.first_name.chars().next() {
-            Some(initial) => format!("{initial}. {}", self.family_name),
-            None => self.family_name.clone(),
+        let family = name::family(&self.family_name);
+        match name::given(&self.first_name).chars().next() {
+            Some(initial) => format!("{initial}. {family}"),
+            None => family,
         }
     }
 
@@ -207,6 +208,16 @@ impl Practitioner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nom_du_praticien_a_la_francaise() {
+        let p = Practitioner::new("camille", "dupont");
+        assert_eq!(p.full_name(), "Camille DUPONT");
+        assert_eq!(p.short_name(), "C. DUPONT");
+        let sans_prenom = Practitioner::new("", "dupont");
+        assert_eq!(sans_prenom.full_name(), "DUPONT");
+        assert_eq!(sans_prenom.short_name(), "DUPONT");
+    }
 
     #[test]
     fn l_accent_est_lu_et_garde() {
@@ -242,8 +253,8 @@ mod tests {
     #[test]
     fn noms() {
         let p = Practitioner::new(" Camille ", "Dupont");
-        assert_eq!(p.full_name(), "Camille Dupont");
-        assert_eq!(p.short_name(), "C. Dupont");
+        assert_eq!(p.full_name(), "Camille DUPONT");
+        assert_eq!(p.short_name(), "C. DUPONT");
         assert_eq!(p.initials(), "CD");
     }
 

@@ -212,7 +212,7 @@ pub fn view<'a>(c: &'static Colors, list: PatientList<'a, '_>) -> Element<'a, Me
             line(
                 c,
                 p,
-                query.highlights(&p.full_name()),
+                query.highlights(&p.display_name()),
                 last_visit,
                 count.unwrap_or_default(),
                 framed,
@@ -311,7 +311,7 @@ fn line<'a>(
     let who = row![
         avatar(c, p.initials(), 36.0),
         column![
-            marked_name(c, p.full_name(), &marks),
+            marked_name(c, p.display_name(), &marks),
             text(p.age_text()).size(13).color(c.muted),
         ]
         .spacing(2),
@@ -407,7 +407,7 @@ fn recent_row<'a>(c: &'static Colors, recent: &[&'a Patient]) -> Element<'a, Mes
         button(
             row![
                 avatar(c, p.initials(), 32.0),
-                text(p.full_name()).font(SEMIBOLD).color(c.text),
+                text(p.display_name()).font(SEMIBOLD).color(c.text),
             ]
             .spacing(10)
             .align_y(Alignment::Center),

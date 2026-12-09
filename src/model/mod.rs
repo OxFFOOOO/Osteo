@@ -10,6 +10,7 @@ pub mod image;
 pub mod invoice;
 pub mod invoice_email;
 pub mod money;
+pub mod name;
 pub mod pain;
 pub mod patient;
 pub mod practitioner;

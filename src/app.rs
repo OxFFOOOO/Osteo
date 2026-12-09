@@ -2266,9 +2266,11 @@ impl Osteo {
                 let Some(patient) = self.selected_patient() else {
                     return;
                 };
-                let (Some(id), family_name, display_name) =
-                    (patient.id, patient.family_name.clone(), patient.full_name())
-                else {
+                let (Some(id), family_name, display_name) = (
+                    patient.id,
+                    patient.family_name.clone(),
+                    patient.display_name(),
+                ) else {
                     return;
                 };
                 match self.db.deletion_summary(id) {
@@ -6267,7 +6269,7 @@ mod tests {
     fn premier_demarrage_cree_praticien_et_cabinet() {
         let app = app();
         let p = app.practitioner().unwrap();
-        assert_eq!(p.full_name(), "Camille Dupont");
+        assert_eq!(p.full_name(), "Camille DUPONT");
         assert!(p.has_password);
         let cabinet = app.session.as_ref().unwrap().cabinet.clone().unwrap();
         assert_eq!(cabinet.display_name(), "Cabinet Bellecour");
@@ -6480,7 +6482,7 @@ mod tests {
         bill_new_consultation(&mut app);
         let invoice = &app.invoices[0];
         assert_eq!(invoice.sequence, 1, "sa propre numérotation");
-        assert_eq!(invoice.snapshot.issuer.practitioner_family_name, "Moreau");
+        assert_eq!(invoice.snapshot.issuer.practitioner_family_name, "MOREAU");
         assert_eq!(invoice.snapshot.issuer.siret, "98765432100011");
     }
 
@@ -7182,7 +7184,10 @@ mod tests {
             &app.invoices,
             false,
         );
-        assert!(csv.contains(&name), "l'export garde le nom figé");
+        assert!(
+            csv.contains(&crate::model::name::family(&name)),
+            "l'export garde le nom figé"
+        );
 
         // Encaisser et annuler restent possibles.
         let unpaid = app
@@ -7593,6 +7598,120 @@ mod tests {
         }
         let _ = app.update(Message::Form(FormMessage::Save));
         assert!(app.form.is_none(), "{:?}", app.error());
+    }
+
+    // ─────────── Noms écrits à la française (spec 015) ───────────
+
+    #[test]
+    fn saisie_en_minuscules_affichee_a_la_francaise() {
+        use crate::ui::patient_form::Field;
+        let mut app = app();
+        let _ = app.update(Message::NewPatient);
+        saisir_fiche(
+            &mut app,
+            &[
+                (Field::FamilyName, "durand"),
+                (Field::FirstName, "élise"),
+                (Field::BirthDate, "01/01/2000"),
+            ],
+        );
+        let id = app
+            .selected
+            .expect("le dossier du nouveau patient est ouvert");
+        let affiche = app.patients.iter().find(|p| p.id == Some(id)).unwrap();
+        assert_eq!(affiche.display_name(), "DURAND Élise");
+
+        // La base garde la saisie d'origine…
+        let stocke = app.db.patient(id).unwrap();
+        assert_eq!(
+            (stocke.family_name.as_str(), stocke.first_name.as_str()),
+            ("durand", "élise")
+        );
+        // … et le formulaire de modification la montre telle quelle.
+        let _ = app.update(Message::EditPatient);
+        let brouillon = app.form.as_ref().unwrap().validate().unwrap();
+        assert_eq!(brouillon.family_name, "durand");
+        assert_eq!(brouillon.first_name, "élise");
+    }
+
+    #[test]
+    fn nom_compose_et_prenom_casse_mixte() {
+        use crate::ui::patient_form::Field;
+        let mut app = app();
+        let _ = app.update(Message::NewPatient);
+        saisir_fiche(
+            &mut app,
+            &[
+                (Field::FamilyName, "de la tour"),
+                (Field::FirstName, "DeShawn"),
+                (Field::BirthDate, "01/01/2000"),
+            ],
+        );
+        let id = app.selected.unwrap();
+        let affiche = app.patients.iter().find(|p| p.id == Some(id)).unwrap();
+        assert_eq!(affiche.display_name(), "DE LA TOUR DeShawn");
+    }
+
+    #[test]
+    fn ancienne_facture_inchangee_nouvelle_mise_en_forme() {
+        use crate::ui::patient_form::Field;
+        let mut app = app();
+        configure(&mut app);
+        let _ = app.update(Message::NewPatient);
+        saisir_fiche(
+            &mut app,
+            &[
+                (Field::FamilyName, "durand"),
+                (Field::FirstName, "élise"),
+                (Field::BirthDate, "01/01/2000"),
+            ],
+        );
+        bill_new_consultation(&mut app);
+        let nouvelle = app
+            .invoices
+            .iter()
+            .find(|i| i.snapshot.patient.family_name == "DURAND");
+        let nouvelle = nouvelle.expect("facture émise").clone();
+        assert_eq!(nouvelle.snapshot.patient.first_name, "Élise");
+        assert_eq!(
+            crate::mail::fill_template("Bonjour {prénom} {nom},", &nouvelle),
+            "Bonjour Élise DURAND,"
+        );
+
+        // Une facture émise avant l'évolution : instantané en minuscules.
+        let mut snapshot = nouvelle.snapshot.clone();
+        snapshot.patient.family_name = "durand".into();
+        snapshot.patient.first_name = "élise".into();
+        let ancienne = app
+            .db
+            .issue_invoice(
+                &crate::db::NewInvoice {
+                    practitioner_id: nouvelle.practitioner_id,
+                    cabinet_id: nouvelle.cabinet_id,
+                    patient_id: nouvelle.patient_id,
+                    consultation_id: None,
+                    amount: nouvelle.amount,
+                    payment_method: nouvelle.payment_method,
+                    paid_on: None,
+                    snapshot: snapshot.clone(),
+                },
+                nouvelle.date,
+                crate::db::Numbering::from_start(1),
+            )
+            .unwrap();
+        let _ = app.update(Message::Navigate(Page::Invoices));
+        let relue = app.db.invoice(ancienne.id.unwrap()).unwrap();
+        assert_eq!(relue.snapshot, snapshot, "instantané jamais réécrit");
+        let visuals = app.visuals(&relue.snapshot.issuer);
+        let mut temoin = relue.clone();
+        temoin.snapshot = snapshot;
+        assert_eq!(
+            pdf::render(&relue, None, &visuals).unwrap(),
+            pdf::render(&temoin, None, &visuals).unwrap(),
+            "le PDF reprend l'instantané tel quel"
+        );
+        // Seule la liste à l'écran le met en forme.
+        assert_eq!(relue.patient_name(), "DURAND Élise");
     }
 
     #[test]
@@ -8391,7 +8510,7 @@ mod tests {
         assert_eq!((stored.host.as_str(), stored.port), ("smtp.gmail.com", 587));
         assert_eq!(stored.security, mail::Security::StartTls);
         assert_eq!(stored.username, "camille@gmail.com");
-        assert_eq!(stored.from_name, "Camille Dupont");
+        assert_eq!(stored.from_name, "Camille DUPONT");
         // Mot de passe : dans le trousseau, jamais dans la base.
         assert_eq!(
             app.secrets.get(&stored.secret_key()).unwrap().as_deref(),
@@ -9558,7 +9677,7 @@ mod tests {
                 .expect("avoir émis");
             assert_eq!(credit.practitioner_id, colleague);
             assert_eq!(credit.sequence, 2, "suite de sa numérotation");
-            assert_eq!(credit.snapshot.issuer.practitioner_family_name, "Moreau");
+            assert_eq!(credit.snapshot.issuer.practitioner_family_name, "MOREAU");
             assert_eq!(app.invoices, mine);
             assert!(
                 app.db
@@ -9742,12 +9861,12 @@ mod tests {
             let _ = app.update(Message::SearchChanged(query.into()));
             app.visible_patients()
                 .iter()
-                .map(|p| p.full_name())
+                .map(|p| p.display_name())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(search("martin lea"), ["Léa Martin"]);
-        assert_eq!(search("lea martin"), ["Léa Martin"]);
-        assert_eq!(search("Martin Léa"), ["Léa Martin"]);
+        assert_eq!(search("martin lea"), ["MARTIN Léa"]);
+        assert_eq!(search("lea martin"), ["MARTIN Léa"]);
+        assert_eq!(search("Martin Léa"), ["MARTIN Léa"]);
         assert_eq!(search("martin").len(), 2);
         assert_eq!(search("").len(), 2, "champ vidé : tout le monde revient");
     }

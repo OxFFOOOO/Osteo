@@ -153,7 +153,7 @@ pub fn view<'a>(
                 .size(13)
                 .font(SEMIBOLD)
                 .color(c.text),
-            text_input(form.family_name.as_str(), &form.typed)
+            text_input(&crate::model::name::family(&form.family_name), &form.typed)
                 .on_input(DeleteMessage::Typed)
                 .padding([10, 12])
                 .style(style::input(c)),

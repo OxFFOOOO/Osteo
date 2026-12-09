@@ -1435,7 +1435,7 @@ mod tests {
             .find(|p| p.source_id == 1)
             .unwrap()
             .practitioner;
-        assert_eq!(camille.full_name(), "Camille Dupont");
+        assert_eq!(camille.full_name(), "Camille DUPONT");
         assert_eq!(camille.profile.title, "Ostéopathe D.O.");
         assert_eq!(camille.profile.professional_id, "123456789");
         assert_eq!(camille.profile.invoice_footer, "TVA non applicable");

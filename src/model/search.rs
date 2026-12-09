@@ -219,8 +219,20 @@ mod tests {
         base()
             .iter()
             .filter(|p| query.matches(p))
-            .map(Patient::full_name)
+            .map(Patient::display_name)
             .collect()
+    }
+
+    #[test]
+    fn surlignage_sur_le_nom_en_capitales() {
+        let query = SearchQuery::parse("lefevre jean");
+        let texte = "LEFÈVRE Jean-Pierre";
+        let marques: Vec<&str> = query
+            .highlights(texte)
+            .iter()
+            .map(|r| &texte[r.clone()])
+            .collect();
+        assert_eq!(marques, ["LEFÈVRE", "Jean"]);
     }
 
     #[test]
@@ -232,16 +244,16 @@ mod tests {
     #[test]
     fn nom_et_prenom_dans_les_deux_ordres() {
         for q in ["martin lea", "lea martin", "Martin Léa", " martin  lea "] {
-            assert_eq!(found(q), ["Léa Martin"], "{q}");
+            assert_eq!(found(q), ["MARTIN Léa"], "{q}");
         }
     }
 
     #[test]
     fn morceaux_de_mots() {
-        let martins = ["Léa Martin", "Lucas Martin", "Leo Martin"];
+        let martins = ["MARTIN Léa", "MARTIN Lucas", "MARTIN Leo"];
         assert_eq!(found("martin"), martins);
         assert_eq!(found("martin l"), martins);
-        assert_eq!(found("martin le"), ["Léa Martin", "Leo Martin"]);
+        assert_eq!(found("martin le"), ["MARTIN Léa", "MARTIN Leo"]);
         // N'importe où dans le mot, comme avant.
         assert_eq!(found("tin"), martins);
     }
@@ -249,24 +261,24 @@ mod tests {
     #[test]
     fn noms_composes() {
         for q in ["pierre", "le gall jean", "gall jean-pierre"] {
-            assert_eq!(found(q), ["Jean-Pierre Le Gall"], "{q}");
+            assert_eq!(found(q), ["LE GALL Jean-Pierre"], "{q}");
         }
         for q in ["almeida", "d almeida", "d'almeida"] {
-            assert_eq!(found(q), ["Anaïs D'Almeida"], "{q}");
+            assert_eq!(found(q), ["D'ALMEIDA Anaïs"], "{q}");
         }
     }
 
     #[test]
     fn nom_de_naissance() {
         for q in ["moreau claire", "claire moreau", "durand"] {
-            assert_eq!(found(q), ["Claire Durand"], "{q}");
+            assert_eq!(found(q), ["DURAND Claire"], "{q}");
         }
     }
 
     #[test]
     fn telephone() {
         for q in ["06 12 34", "061234", "06.12.34", "06-12-34", "0612"] {
-            assert_eq!(found(q), ["Léa Martin"], "{q}");
+            assert_eq!(found(q), ["MARTIN Léa"], "{q}");
         }
         // Les chiffres se suivent : « 06 34 » n'est pas dans le numéro.
         assert!(found("06 34").is_empty());
@@ -274,8 +286,8 @@ mod tests {
 
     #[test]
     fn nom_et_telephone_meles() {
-        assert_eq!(found("martin 0612"), ["Léa Martin"]);
-        assert_eq!(found("martin 06.12"), ["Léa Martin"]);
+        assert_eq!(found("martin 0612"), ["MARTIN Léa"]);
+        assert_eq!(found("martin 06.12"), ["MARTIN Léa"]);
     }
 
     #[test]
@@ -293,13 +305,13 @@ mod tests {
     #[test]
     fn accents_et_majuscules_ignores() {
         for q in ["léo", "LEO"] {
-            assert_eq!(found(q), ["Leo Martin"], "{q}");
+            assert_eq!(found(q), ["MARTIN Leo"], "{q}");
         }
         for q in ["helene dupre", "dupre helene", "HÉLÈNE", "dupré", "HELENE"] {
-            assert_eq!(found(q), ["Hélène Dupré"], "{q}");
+            assert_eq!(found(q), ["DUPRÉ Hélène"], "{q}");
         }
-        assert_eq!(found("loeuillet francois"), ["François Lœuillet"]);
-        assert_eq!(found("anais"), ["Anaïs D'Almeida"]);
+        assert_eq!(found("loeuillet francois"), ["LŒUILLET François"]);
+        assert_eq!(found("anais"), ["D'ALMEIDA Anaïs"]);
     }
 
     #[test]
