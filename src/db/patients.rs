@@ -487,7 +487,8 @@ mod tests {
         // Drapeaux psychosociaux et questionnaires : données de santé aussi.
         db.conn
             .execute_batch(
-                "UPDATE consultations SET flags = '{\"checked\":[\"jaune.kinesio\"]}';
+                "UPDATE consultations SET flags = '{\"checked\":[\"jaune.kinesio\"]}',
+                     clinical_tests = '{\"regions\":[\"lombaire\"]}', pain = '{\"rest\":3}';
                  INSERT INTO questionnaire_results (consultation_id, questionnaire, mode,
                      scores, level, summary, label, recorded_at)
                  SELECT id, 'tsk', 'score', '[44]', 'high', '', '', '' FROM consultations;",
@@ -514,7 +515,8 @@ mod tests {
                 &db,
                 "SELECT COUNT(*) FROM consultations
                  WHERE reason <> '' OR treatment <> '' OR anamnesis <> '' OR conclusion <> ''
-                    OR applied_template IS NOT NULL OR flags IS NOT NULL"
+                    OR applied_template IS NOT NULL OR flags IS NOT NULL
+                    OR clinical_tests IS NOT NULL OR pain IS NOT NULL"
             ),
             0
         );

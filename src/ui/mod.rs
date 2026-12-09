@@ -21,6 +21,7 @@ pub mod invoices_view;
 pub mod layout;
 pub mod motion;
 pub mod pager;
+pub mod pain_card;
 pub mod patient_form;
 pub mod patient_list;
 pub mod patient_view;

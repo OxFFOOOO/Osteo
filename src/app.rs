@@ -2539,6 +2539,7 @@ impl Osteo {
                 date,
             );
         }
+        self.load_pain_context(id);
         match loaded {
             Ok((results, previous)) => {
                 if let Some(editor) = &mut self.editor {
@@ -2547,6 +2548,30 @@ impl Osteo {
             }
             Err(e) => self.notify_error(format!("Lecture des questionnaires impossible : {e}")),
         }
+    }
+
+    /// Donne à la carte « Douleur » la séance précédente notée du patient,
+    /// l'existence d'une séance antérieure et l'âge du patient à la date de
+    /// la consultation ouverte (`id`).
+    fn load_pain_context(&mut self, id: i64) {
+        let birth = self.selected_patient().map(|p| p.birth_date);
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let date = editor.consultation().date;
+        let others = || {
+            self.consultations
+                .iter()
+                .filter(|c| c.id != Some(id) && c.date <= date)
+        };
+        let previous = crate::model::pain::previous(
+            others().map(|c| (c.id, c.date, c.reason.as_str(), &c.pain)),
+            Some(id),
+            date,
+        );
+        let has_previous_session = others().next().is_some();
+        let months = birth.and_then(|b| crate::model::patient::months_on(b, date.date()));
+        editor.set_pain_context(previous, has_previous_session, months);
     }
 
     /// Un message de la fenêtre de saisie d'un questionnaire.
@@ -4843,6 +4868,166 @@ mod tests {
         let _ = app.update(Message::Editor(EditorMessage::PsyFlag("noir.arret", true)));
         let _ = app.update(Message::NewConsultation);
         assert_eq!(stored(&app).len(), before + 1, "la première est gardée");
+    }
+
+    // ── Douleur (spec 013) ──
+
+    fn pain_msg(app: &mut Osteo, m: EditorMessage) {
+        let _ = app.update(Message::Editor(m));
+    }
+
+    #[test]
+    fn douleur_en_noter_consigner_relire() {
+        use crate::model::pain::{EnLine, Scale};
+        let mut app = app();
+        let _ = app.update(Message::NewConsultation);
+        assert!(editor_of(&app).pain().is_empty());
+        assert_eq!(editor_of(&app).pain().scale, Scale::En);
+        type_text(&mut app, TextField::Anamnesis, "Gêne en fin de journée.");
+
+        pain_msg(&mut app, EditorMessage::PainEn(EnLine::Rest, 3));
+        pain_msg(&mut app, EditorMessage::PainEn(EnLine::Movement, 5));
+        pain_msg(&mut app, EditorMessage::LogPain);
+        assert_eq!(
+            editor_of(&app).text(TextField::Anamnesis),
+            "Gêne en fin de journée.\n\nDouleur : EN repos 3/10, mouvement 5/10."
+        );
+
+        // Re-clic : la valeur est retirée ; consigner remplace la ligne.
+        pain_msg(&mut app, EditorMessage::PainEn(EnLine::Movement, 5));
+        pain_msg(&mut app, EditorMessage::LogPain);
+        pain_msg(&mut app, EditorMessage::LogPain);
+        let anamnesis = editor_of(&app).text(TextField::Anamnesis);
+        assert_eq!(anamnesis.matches("Douleur : ").count(), 1);
+        assert_eq!(
+            anamnesis,
+            "Gêne en fin de journée.\n\nDouleur : EN repos 3/10."
+        );
+
+        // Enregistrée avec la consultation, retrouvée à la réouverture.
+        let _ = app.update(Message::Autosave);
+        let id = editor_of(&app).id().unwrap();
+        let c = stored(&app).into_iter().find(|c| c.id == Some(id)).unwrap();
+        assert_eq!((c.pain.rest, c.pain.movement), (Some(3), None));
+        app.open_consultation(id);
+        assert_eq!(editor_of(&app).pain().rest, Some(3));
+
+        // Clôturée : lecture seule.
+        close_not_billed(&mut app, "Essai");
+        pain_msg(&mut app, EditorMessage::PainEn(EnLine::Rest, 8));
+        pain_msg(&mut app, EditorMessage::PainEn(EnLine::Movement, 2));
+        assert_eq!(
+            (editor_of(&app).pain().rest, editor_of(&app).pain().movement),
+            (Some(3), None)
+        );
+    }
+
+    #[test]
+    fn douleur_seule_la_consultation_est_gardee() {
+        use crate::model::pain::EnLine;
+        let mut app = app();
+        let _ = app.update(Message::NewConsultation);
+        let before = stored(&app).len();
+        pain_msg(&mut app, EditorMessage::PainEn(EnLine::Rest, 2));
+        let _ = app.update(Message::NewConsultation);
+        assert_eq!(stored(&app).len(), before + 1, "la première est gardée");
+    }
+
+    #[test]
+    fn douleur_evs_sans_chiffre_et_en_conservee() {
+        use crate::model::pain::{EnLine, Scale, Verbal};
+        let mut app = app();
+        let _ = app.update(Message::NewConsultation);
+        pain_msg(&mut app, EditorMessage::PainEn(EnLine::Rest, 3));
+        pain_msg(&mut app, EditorMessage::PainScale(Scale::Evs));
+        pain_msg(&mut app, EditorMessage::PainVerbal(Verbal::Moderee));
+        assert_eq!(editor_of(&app).pain().rest, Some(3), "rien n'est effacé");
+        pain_msg(&mut app, EditorMessage::LogPain);
+        assert_eq!(
+            editor_of(&app).text(TextField::Anamnesis),
+            "Douleur : EN repos 3/10 ; EVS modérée."
+        );
+
+        // Les mots seuls : aucun chiffre nulle part.
+        pain_msg(&mut app, EditorMessage::PainScale(Scale::En));
+        pain_msg(&mut app, EditorMessage::PainEn(EnLine::Rest, 3));
+        pain_msg(&mut app, EditorMessage::PainVerbal(Verbal::Moderee));
+        pain_msg(&mut app, EditorMessage::PainVerbal(Verbal::Intense));
+        pain_msg(&mut app, EditorMessage::LogPain);
+        let anamnesis = editor_of(&app).text(TextField::Anamnesis);
+        assert_eq!(anamnesis, "Douleur : EVS intense.");
+        let summary = crate::model::pain::summary(editor_of(&app).pain());
+        assert!(!summary.chars().any(|c| c.is_ascii_digit()), "{summary}");
+    }
+
+    #[test]
+    fn douleur_seance_precedente_et_onglet_herite() {
+        use crate::model::pain::{EnLine, Scale, Verbal};
+        let mut app = app();
+        let _ = app.update(Message::NewConsultation);
+        assert!(editor_of(&app).previous_pain.is_none());
+        assert!(!editor_of(&app).has_previous_session);
+        assert!(editor_of(&app).patient_months.is_some());
+        pain_msg(&mut app, EditorMessage::PainEn(EnLine::Movement, 7));
+        close_not_billed(&mut app, "Essai");
+
+        let _ = app.update(Message::NewConsultation);
+        let e = editor_of(&app);
+        assert!(e.has_previous_session);
+        assert_eq!(e.previous_pain.as_ref().unwrap().pain.movement, Some(7));
+        assert_eq!(e.pain().scale, Scale::En);
+        pain_msg(&mut app, EditorMessage::PainEn(EnLine::Movement, 4));
+        let e = crate::model::pain::en_evolution(7, 4);
+        assert_eq!(e.delta, -3);
+
+        // Une séance notée en mots : la suivante s'ouvre sur l'EVS.
+        pain_msg(&mut app, EditorMessage::PainEn(EnLine::Movement, 4));
+        pain_msg(&mut app, EditorMessage::PainScale(Scale::Evs));
+        pain_msg(&mut app, EditorMessage::PainVerbal(Verbal::Intense));
+        close_not_billed(&mut app, "Essai");
+        let _ = app.update(Message::NewConsultation);
+        let e = editor_of(&app);
+        assert_eq!(
+            e.previous_pain.as_ref().unwrap().pain.verbal,
+            Some(Verbal::Intense)
+        );
+        assert_eq!(e.pain().scale, Scale::Evs);
+    }
+
+    #[test]
+    fn douleur_impression_de_changement() {
+        use crate::model::pain::{Change, EnLine};
+        let mut app = app();
+        let _ = app.update(Message::NewConsultation);
+        // Pas de séance antérieure : le message est accepté mais la carte
+        // ne propose pas la question ; on vérifie la condition d'affichage.
+        assert!(!editor_of(&app).has_previous_session);
+        type_text(&mut app, TextField::Anamnesis, "Première séance.");
+        close_not_billed(&mut app, "Essai");
+
+        let _ = app.update(Message::NewConsultation);
+        assert!(editor_of(&app).has_previous_session);
+        pain_msg(&mut app, EditorMessage::PainEn(EnLine::Movement, 4));
+        pain_msg(
+            &mut app,
+            EditorMessage::PainChange(Change::NettementAmeliore),
+        );
+        pain_msg(&mut app, EditorMessage::LogPain);
+        assert_eq!(
+            editor_of(&app).text(TextField::Anamnesis),
+            "Douleur : EN mouvement 4/10. Impression de changement : nettement amélioré."
+        );
+        pain_msg(&mut app, EditorMessage::PainEn(EnLine::Movement, 4));
+        pain_msg(
+            &mut app,
+            EditorMessage::PainChange(Change::NettementAmeliore),
+        );
+        pain_msg(&mut app, EditorMessage::PainChange(Change::Inchange));
+        pain_msg(&mut app, EditorMessage::LogPain);
+        assert_eq!(
+            editor_of(&app).text(TextField::Anamnesis),
+            "Douleur : impression de changement : inchangé."
+        );
     }
 
     // ── Tests cliniques (spec 010) ──

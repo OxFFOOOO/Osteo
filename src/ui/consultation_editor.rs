@@ -24,6 +24,7 @@ use crate::model::clinical::{
 };
 use crate::model::consultation::{Consultation, Kind, Status, TextField};
 use crate::model::flags::{self, FlagColor, FlagReview};
+use crate::model::pain::{self, Change, EnLine, PainRecord, PreviousPain, Scale, Verbal};
 use crate::model::questionnaire::{self, Category, PreviousResult, QuestionnaireResult};
 use crate::model::template::{self, Answer, Suggestion, Template};
 use crate::theme::{BOLD, Colors, SEMIBOLD};
@@ -111,6 +112,16 @@ pub enum EditorMessage {
     HypothesisAdd(&'static str),
     /// Retirer une hypothèse : elle ne revient pas d'elle-même.
     HypothesisDismiss(&'static str),
+    /// Onglet de la carte « Douleur » (EN ou EVS).
+    PainScale(Scale),
+    /// Une valeur de l'EN ; la même une seconde fois l'efface.
+    PainEn(EnLine, u8),
+    /// Un mot de l'EVS ; le même une seconde fois l'efface.
+    PainVerbal(Verbal),
+    /// Un niveau de l'impression de changement ; le même l'efface.
+    PainChange(Change),
+    /// Écrire (ou remplacer) la ligne « Douleur : » dans l'anamnèse.
+    LogPain,
 }
 
 /// Les onglets de la carte « Tests cliniques ».
@@ -220,6 +231,12 @@ pub struct ConsultationEditor {
     /// tant qu'on reste dessus.
     command_dismissed: Option<(usize, usize)>,
     pub(crate) tests_tab: TestsTab,
+    /// La douleur notée à la séance précédente du patient, l'existence
+    /// d'une séance antérieure et l'âge du patient en mois à la date de la
+    /// séance (donnés par l'application, jamais enregistrés).
+    pub(crate) previous_pain: Option<PreviousPain>,
+    pub(crate) has_previous_session: bool,
+    pub(crate) patient_months: Option<u32>,
 }
 
 impl ConsultationEditor {
@@ -258,6 +275,9 @@ impl ConsultationEditor {
             command: None,
             command_dismissed: None,
             tests_tab: TestsTab::default(),
+            previous_pain: None,
+            has_previous_session: false,
+            patient_months: None,
         }
     }
 
@@ -591,6 +611,30 @@ impl ConsultationEditor {
         self.consultation.patient_id
     }
 
+    pub fn pain(&self) -> &PainRecord {
+        &self.consultation.pain
+    }
+
+    /// Donne à la carte « Douleur » ce qu'elle ne peut pas savoir seule :
+    /// la séance précédente notée, l'existence d'une séance antérieure,
+    /// l'âge du patient. Sur une séance encore vide, l'onglet reprend
+    /// l'échelle de la séance précédente.
+    pub fn set_pain_context(
+        &mut self,
+        previous: Option<PreviousPain>,
+        has_previous_session: bool,
+        patient_months: Option<u32>,
+    ) {
+        if self.consultation.pain.is_empty()
+            && let Some(p) = &previous
+        {
+            self.consultation.pain.scale = p.pain.scale_used();
+        }
+        self.previous_pain = previous;
+        self.has_previous_session = has_previous_session;
+        self.patient_months = patient_months;
+    }
+
     pub fn flags(&self) -> &FlagReview {
         &self.consultation.flags
     }
@@ -882,6 +926,31 @@ impl ConsultationEditor {
                 self.set_group(key, !open);
             }
             EditorMessage::QuestionnaireTab(tab) => self.tab = tab,
+            // L'onglet est un choix d'affichage : il reste libre en lecture
+            // seule, mais n'est enregistré que si la consultation l'est.
+            EditorMessage::PainScale(scale) => {
+                if self.consultation.pain.scale != scale {
+                    self.consultation.pain.scale = scale;
+                    self.dirty |= !closed;
+                }
+            }
+            EditorMessage::PainEn(line, value) if !closed => {
+                self.consultation.pain.toggle_en(line, value);
+                self.dirty = true;
+            }
+            EditorMessage::PainVerbal(verbal) if !closed => {
+                self.consultation.pain.toggle_verbal(verbal);
+                self.dirty = true;
+            }
+            EditorMessage::PainChange(change) if !closed => {
+                self.consultation.pain.toggle_change(change);
+                self.dirty = true;
+            }
+            EditorMessage::LogPain if !closed => {
+                if let Some(line) = pain::log_line(&self.consultation.pain) {
+                    self.write_log(TextField::Anamnesis, pain::LOG_PREFIX, &line);
+                }
+            }
             EditorMessage::QuestionnaireFilter(filter) => self.filter = filter,
             EditorMessage::LogQuestionnaires if !closed => {
                 if let Some(line) = questionnaire::results_log_line(&self.results) {
@@ -989,7 +1058,11 @@ impl ConsultationEditor {
             | EditorMessage::PsyNothing(_)
             | EditorMessage::RedNothing
             | EditorMessage::OpenQuestionnaire(_)
-            | EditorMessage::LogQuestionnaires => {}
+            | EditorMessage::LogQuestionnaires
+            | EditorMessage::PainEn(..)
+            | EditorMessage::PainVerbal(_)
+            | EditorMessage::PainChange(_)
+            | EditorMessage::LogPain => {}
             // Les gardes `if !closed` ci-dessus laissent passer ces cas.
             EditorMessage::ReasonChanged(_) | EditorMessage::KindPicked(_) => {}
         }
@@ -1123,6 +1196,7 @@ pub fn view<'a>(
     // champs si la place le permet, sinon dessous.
     let cards = column![
         super::flags_card::view(c, editor, closed),
+        super::pain_card::view(c, editor, closed),
         super::tests_card::view(c, editor, closed),
         super::questionnaires_card::view(c, editor, closed),
     ]

@@ -2,6 +2,7 @@ use chrono::{Local, NaiveDateTime, Timelike};
 
 use super::clinical::ClinicalExam;
 use super::flags::FlagReview;
+use super::pain::PainRecord;
 use super::template::AppliedTemplate;
 
 /// Type de consultation (repris de LibreOsteo).
@@ -173,6 +174,8 @@ pub struct Consultation {
     pub flags: FlagReview,
     /// Les tests cliniques notés pendant la séance.
     pub clinical: ClinicalExam,
+    /// La douleur notée pendant la séance (carte « Douleur »).
+    pub pain: PainRecord,
 }
 
 impl Consultation {
@@ -197,6 +200,7 @@ impl Consultation {
             template: None,
             flags: FlagReview::default(),
             clinical: ClinicalExam::default(),
+            pain: PainRecord::default(),
         }
     }
 
@@ -214,6 +218,7 @@ impl Consultation {
             && self.texts.iter().all(|t| t.trim().is_empty())
             && self.flags.is_empty()
             && self.clinical.is_empty()
+            && self.pain.is_empty()
     }
 
     pub fn is_closed(&self) -> bool {

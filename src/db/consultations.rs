@@ -14,12 +14,13 @@ use super::{Db, Result};
 use crate::model::clinical::ClinicalExam;
 use crate::model::consultation::{Consultation, Kind, Status, TextField, Visit};
 use crate::model::flags::FlagReview;
+use crate::model::pain::PainRecord;
 use crate::model::template::AppliedTemplate;
 
 const DATE_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 
 /// Colonnes communes, avant les textes libres.
-const BASE_COLUMNS: [&str; 11] = [
+const BASE_COLUMNS: [&str; 12] = [
     "patient_id",
     "practitioner_id",
     "cabinet_id",
@@ -31,6 +32,7 @@ const BASE_COLUMNS: [&str; 11] = [
     "applied_template",
     "flags",
     "clinical_tests",
+    "pain",
 ];
 
 /// Nom de la colonne SQL d'un champ texte : son code stable.
@@ -53,7 +55,7 @@ pub(super) fn erase_of_patient(conn: &Connection, patient_id: i64, now: &str) ->
     conn.execute(
         &format!(
             "UPDATE consultations SET reason = '', not_billed_reason = '', applied_template = NULL,
-                 flags = NULL, clinical_tests = NULL,
+                 flags = NULL, clinical_tests = NULL, pain = NULL,
                  {}, updated_at = ?2
              WHERE patient_id = ?1",
             texts.join(", ")
@@ -110,6 +112,12 @@ fn values(c: &Consultation) -> Vec<Value> {
         } else {
             Value::Text(c.clinical.to_json())
         },
+        // La douleur, en JSON ; NULL si rien n'a été noté.
+        if c.pain.is_empty() {
+            Value::Null
+        } else {
+            Value::Text(c.pain.to_json())
+        },
     ];
     values.extend(TextField::ALL.map(|f| Value::Text(c.text(f).to_string())));
     values
@@ -139,6 +147,8 @@ fn from_row(row: &Row) -> rusqlite::Result<Consultation> {
         .unwrap_or_default();
     let clinical: Option<String> = row.get("clinical_tests")?;
     c.clinical = ClinicalExam::from_json(clinical.as_deref());
+    let pain: Option<String> = row.get("pain")?;
+    c.pain = PainRecord::from_json(pain.as_deref());
     for field in TextField::ALL {
         c.set_text(field, row.get(column(field))?);
     }
@@ -359,6 +369,30 @@ mod tests {
         c.clinical.toggle_region("lombaire");
         c.clinical.record("slump", Outcome::Positive, Side::Right);
         c.clinical.set_prior("radiculopathie-lombaire", 40);
+        db.update_consultation(&c).unwrap();
+        assert_eq!(db.consultations_of(patient_id).unwrap()[0], c);
+    }
+
+    #[test]
+    fn douleur_aller_retour() {
+        use crate::model::pain::{Change, EnLine, Scale, Verbal};
+        let (db, patient_id) = base_avec_patient();
+        let mut c = Consultation::new(patient_id);
+        let id = db.insert_consultation(&c).unwrap();
+        c.id = Some(id);
+        let pain: Option<String> = db
+            .conn
+            .query_row("SELECT pain FROM consultations WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(pain, None, "rien de noté : NULL");
+
+        c.pain.toggle_en(EnLine::Rest, 3);
+        c.pain.toggle_en(EnLine::Movement, 0);
+        c.pain.toggle_verbal(Verbal::Moderee);
+        c.pain.toggle_change(Change::NettementAmeliore);
+        c.pain.scale = Scale::Evs;
         db.update_consultation(&c).unwrap();
         assert_eq!(db.consultations_of(patient_id).unwrap()[0], c);
     }

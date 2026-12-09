@@ -425,6 +425,11 @@ pub(super) const MIGRATIONS: &[Migration] = &[
     // exemples « Lombalgie » et « Cervicalgie » installés reçoivent les
     // nouveaux mots-clés.
     Code(examples_received),
+    // 18 — Douleur de la séance (spec 013) : EN repos / mouvement, EVS,
+    // impression de changement, en JSON comme les drapeaux.
+    Sql("
+    ALTER TABLE consultations ADD COLUMN pain TEXT;  -- JSON : PainRecord
+    "),
 ];
 
 /// Migration 17 : registre des exemples reçus par praticien. Un praticien
@@ -869,10 +874,10 @@ mod tests {
     /// les modèles de consultation ont ajouté la 12, les drapeaux
     /// psychosociaux et questionnaires la 13, les fiches patient la 14,
     /// les tests cliniques la 15, les drapeaux rouges des exemples la 16,
-    /// le registre des exemples reçus la 17.
+    /// le registre des exemples reçus la 17, la douleur de la séance la 18.
     #[test]
     fn aucune_migration_ajoutee() {
-        assert_eq!(current_version(), 17);
+        assert_eq!(current_version(), 18);
     }
 
     #[test]
